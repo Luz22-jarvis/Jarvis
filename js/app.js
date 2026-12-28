@@ -1,0 +1,382 @@
+import { answer, explain, MODELS, newChatConfig, userContent } from './brain.js';
+import { localCommand } from './local.js';
+import { esc, link, render, safeUrl } from './markdown.js';
+import { reactor } from './reactor.js';
+import { deleteChat, exportData, importData, load, parseBackup, save, saveChat, state, uid } from './store.js';
+import { canListen, chime, Listener, Speaker, unlockAudio, voices } from './voice.js';
+
+const $ = (id) => document.getElementById(id);
+const body = document.body;
+let chat = null;      // conversa aberta (só é salva quando recebe a primeira mensagem)
+let image = null;     // foto anexada, como data URL
+let running = null;   // AbortController da resposta em andamento
+let tab = 'tasks';
+let byVoice = false;  // a última mensagem foi falada?
+let step = '';
+
+// ---------- estado e avisos ----------
+const mode = () => (listener.active ? 'listening' : running ? 'thinking' : speaker.speaking ? 'speaking' : 'idle');
+function refresh() {
+  body.classList.toggle('busy', !!running);
+  body.classList.toggle('listening', listener.active);
+  $('btn-send').setAttribute('aria-label', running ? 'Parar resposta' : 'Enviar');
+  $('btn-mic').setAttribute('aria-label', listener.active ? 'Terminar de falar' : 'Falar');
+  $('status').textContent = { idle: 'Pronto', listening: 'Ouvindo', thinking: step || 'Pensando', speaking: 'Falando' }[mode()];
+}
+let toastTimer;
+function toast(text) {
+  $('toast').textContent = text;
+  $('toast').hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => ($('toast').hidden = true), 5000);
+}
+const guard = (p) => p.catch((e) => { console.error(e); toast('Não consegui salvar neste aparelho. Verifique o espaço livre.'); });
+
+// ---------- voz ----------
+let relisten = false;
+const speaker = new Speaker(() => {
+  refresh();
+  if (relisten && !speaker.speaking && !running) { relisten = false; listener.start(); refresh(); }
+});
+const listener = new Listener({
+  onText: (t) => { $('input').value = t; grow(); },
+  onEnd: (t) => { refresh(); if (t) { byVoice = true; send(); } },
+  onError: (e) => {
+    refresh();
+    toast(e === 'not-allowed' || e === 'service-not-allowed'
+      ? 'O microfone está bloqueado. Libere-o nos Ajustes do Safari ou use o ditado do teclado.'
+      : 'Não consegui ouvir. Tente de novo ou use o ditado do teclado.');
+  },
+});
+document.addEventListener('pointerdown', () => { unlockAudio(); if (state.settings.speak) speaker.unlock(); });
+
+// ---------- conversa ----------
+function bubble(v) {
+  const el = document.createElement('div');
+  el.className = `msg ${v.role === 'user' ? 'user' : 'jarvis'}${v.error ? ' error' : ''}`;
+  if (v.role === 'user') {
+    if (v.image?.startsWith('data:image/')) { const i = new Image(); i.src = v.image; i.alt = 'Foto enviada'; el.append(i); }
+    el.append(v.text);
+    return el;
+  }
+  const links = (list) => (list ?? []).filter((l) => safeUrl(l.url));
+  const src = links(v.sources);
+  el.innerHTML = (v.did ?? []).map((d) => `<p class="did">${esc(d)}</p>`).join('')
+    + (v.text ? render(v.text) : v.pending ? '<p class="pending">…</p>' : '')
+    + links(v.links).map((l) => link(l.url, l.label, 'act')).join('')
+    + (src.length ? `<div class="sources">Fontes:<br>${src.map((s) => link(s.url, s.label)).join('')}</div>` : '');
+  return el;
+}
+function showChat() {
+  body.classList.toggle('chatting', !!chat?.view.length);
+  $('chat').replaceChildren(...(chat?.view ?? []).map(bubble));
+  $('main').scrollTop = $('main').scrollHeight;
+  showHero();
+}
+function showHero() {
+  const h = new Date().getHours(), { userName, apiKey } = state.settings;
+  $('greeting').textContent = `${h < 5 || h >= 18 ? 'Boa noite' : h < 12 ? 'Bom dia' : 'Boa tarde'}${userName ? `, ${userName}` : ''}.`;
+  $('hero-sub').textContent = apiKey ? 'Como posso ajudar?'
+    : 'Por enquanto entendo só comandos simples. Para conversar comigo de verdade, adicione sua chave da API nas configurações.';
+  const ideas = apiKey ? ['Quais são as notícias de hoje?', 'Planeje o meu dia', 'Como está o tempo?']
+    : ['Que horas são?', 'Nova tarefa: comprar café', 'Timer de 5 minutos', 'Quanto é 15% * 240'];
+  $('suggestions').replaceChildren(...ideas.map((t) => {
+    const b = document.createElement('button');
+    b.textContent = t;
+    b.onclick = () => { $('input').value = t; send(); };
+    return b;
+  }));
+}
+function openChat(c) {
+  if (running) { toast('Espere a resposta terminar ou toque em parar.'); return; }
+  speaker.stop(); relisten = false;
+  chat = c;
+  showChat(); showPanel(); openPanel(false);
+}
+
+async function send() {
+  if (running) return;
+  const text = $('input').value.trim(), pic = image;
+  if (!text && !pic) return;
+  listener.cancel(); speaker.stop(); relisten = false;
+  $('toast').hidden = true;
+  $('input').value = ''; setImage(null); grow();
+  const { settings } = state;
+  const spoken = byVoice;
+  byVoice = false;
+
+  if (!chat) chat = { id: uid(), title: (text || 'Foto').slice(0, 60), ...newChatConfig(settings, state.memories), api: [], view: [] };
+  const c = chat;
+  const mine = { role: 'user', text, ...(pic && { image: pic }) };
+  const reply = { role: 'jarvis', text: '', did: [], links: [], pending: true };
+  const viewStart = c.view.length, apiStart = c.api.length;
+  c.view.push(mine, reply);
+  c.updated = Date.now();
+  if (!state.chats.includes(c)) state.chats.unshift(c);
+  else state.chats.sort((a, b) => b.updated - a.updated);
+  showChat();
+
+  const ctrl = (running = new AbortController());
+  step = 'Pensando';
+  refresh();
+  const paint = () => {
+    const box = $('main'), atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 90;
+    $('chat').lastElementChild?.replaceWith(bubble(reply));
+    if (atEnd) box.scrollTop = box.scrollHeight;
+  };
+  let frame = 0;
+  const paintSoon = () => { frame ||= requestAnimationFrame(() => { frame = 0; paint(); }); };
+  const speak = () => state.settings.speak;
+
+  try {
+    if (!settings.apiKey || !navigator.onLine) {
+      const r = pic ? null : await localCommand(text);
+      reply.text = r?.text ?? (settings.apiKey
+        ? 'Estou sem internet. Agora só consigo ver horas e data, fazer contas e cuidar de tarefas, notas e timers.'
+        : 'Ainda não consigo responder a isso. Adicione sua chave da API nas configurações para eu poder conversar.');
+      if (r?.did) reply.did.push(r.did);
+      // Mantém a IA a par do que foi dito quando ela voltar a responder.
+      if (r) c.api.push({ role: 'user', content: userContent(text) }, { role: 'assistant', content: [{ type: 'text', text: reply.text }] });
+      if (speak()) { speaker.push(reply.text); speaker.flush(); }
+    } else {
+      c.api.push({ role: 'user', content: userContent(text, pic) });
+      const res = await answer({
+        chat: c, settings, signal: ctrl.signal,
+        onText: (delta, full) => { reply.text = full; paintSoon(); if (speak()) speaker.push(delta); },
+        onStatus: (s) => { step = s; refresh(); },
+        onTool: (r) => { if (r.did) reply.did.push(r.did); if (r.link) reply.links.push(r.link); paintSoon(); showPanel(); },
+        onStep: () => saveChat(c),
+      });
+      reply.text = res.text;
+      reply.sources = res.sources;
+      if (speak()) speaker.flush();
+    }
+  } catch (e) {
+    speaker.stop();
+    if (ctrl.signal.aborted) reply.text ||= 'Interrompido.';
+    else {
+      console.error(e);
+      const message = explain(e);
+      if (c.api.length <= apiStart + 1 && !reply.text) {
+        // Nada aconteceu: devolve a mensagem ao campo para tentar de novo.
+        c.api.length = apiStart;
+        c.view.length = viewStart;
+        if (!$('input').value) { $('input').value = text; setImage(pic); grow(); }
+        toast(message);
+      } else { reply.text = message; reply.error = true; }
+    }
+  } finally {
+    cancelAnimationFrame(frame);
+    delete reply.pending;
+    running = null; step = '';
+    if (c.view.length) guard(saveChat(c));
+    else { state.chats = state.chats.filter((x) => x !== c); chat = null; }
+    if (c.view.length > viewStart) paint(); else showChat();
+    showPanel();
+    if (spoken && state.settings.handsFree && !ctrl.signal.aborted && !reply.error && c.view.length) {
+      if (speaker.speaking) relisten = true; else listener.start();
+    }
+    refresh();
+  }
+}
+
+// ---------- painel ----------
+const EMPTY = {
+  tasks: ['Nova tarefa', 'Nenhuma tarefa ainda. Diga "nova tarefa: pagar a conta de luz".'],
+  notes: ['Nova nota', 'Nenhuma nota ainda. Diga "anote: ideia para o presente".'],
+  memories: ['Algo que devo lembrar', 'O que você me pedir para lembrar aparece aqui e vale para as próximas conversas.'],
+  chats: ['', 'Suas conversas aparecem aqui.'],
+};
+function openPanel(open) {
+  body.classList.toggle('panel-open', open);
+  $('scrim').hidden = !open;
+  $('btn-panel').setAttribute('aria-expanded', open);
+}
+function showPanel() {
+  document.querySelectorAll('[data-tab]').forEach((b) => b.setAttribute('aria-selected', b.dataset.tab === tab));
+  $('add-form').hidden = tab === 'chats';
+  $('add-input').placeholder = EMPTY[tab][0];
+  const items = tab === 'tasks' ? [...state.tasks].sort((a, b) => a.done - b.done) : state[tab];
+  $('list').replaceChildren(...items.map((it) => row(it)));
+  if (!items.length) $('list').innerHTML = `<li class="empty">${esc(EMPTY[tab][1])}</li>`;
+  showTimers();
+}
+function row(it) {
+  const li = document.createElement('li'), key = tab;
+  if (key === 'tasks') {
+    const box = Object.assign(document.createElement('input'), { type: 'checkbox', checked: it.done });
+    box.setAttribute('aria-label', `Concluir: ${it.text}`);
+    box.onchange = () => { it.done = box.checked; guard(save('tasks')); showPanel(); };
+    li.append(box);
+    li.classList.toggle('done', it.done);
+  }
+  const main = document.createElement(key === 'chats' ? 'button' : 'div');
+  main.className = 'item';
+  main.textContent = key === 'chats' ? it.title : it.text;
+  const extra = key === 'chats' ? new Date(it.updated).toLocaleDateString('pt-BR') : it.due;
+  if (extra) main.append(Object.assign(document.createElement('small'), { textContent: extra }));
+  if (key === 'chats') { main.onclick = () => openChat(it); li.classList.toggle('current', it === chat); }
+  const del = Object.assign(document.createElement('button'), { className: 'del', textContent: '×' });
+  del.setAttribute('aria-label', `Apagar: ${it.title ?? it.text}`);
+  del.onclick = async () => {
+    if (key === 'chats') {
+      if (it === chat && running) return toast('Espere a resposta terminar ou toque em parar.');
+      if (!confirm('Apagar esta conversa?')) return;
+      await guard(deleteChat(it.id));
+      if (it === chat) { chat = null; showChat(); }
+    } else {
+      if (key !== 'tasks' && !confirm('Apagar este item?')) return;
+      state[key] = state[key].filter((x) => x !== it);
+      guard(save(key));
+    }
+    showPanel();
+  };
+  li.append(main, del);
+  return li;
+}
+
+// ---------- timers e relógio ----------
+let timerKey = '';
+function showTimers() {
+  const key = state.timers.map((t) => t.id).join();
+  if (key !== timerKey) {
+    timerKey = key;
+    $('timers').replaceChildren(...state.timers.map((t) => {
+      const d = document.createElement('div');
+      d.className = 'timer';
+      d.innerHTML = `<span>${esc(t.text)}</span><b></b><button aria-label="Cancelar timer">×</button>`;
+      d.lastChild.onclick = () => { state.timers = state.timers.filter((x) => x !== t); guard(save('timers')); showTimers(); };
+      return d;
+    }));
+  }
+  state.timers.forEach((t, i) => {
+    const s = Math.max(0, Math.ceil((t.end - Date.now()) / 1000)), p = (n) => String(n).padStart(2, '0');
+    $('timers').children[i].querySelector('b').textContent = (s >= 3600 ? `${Math.floor(s / 3600)}:` : '') + `${p(Math.floor(s / 60) % 60)}:${p(s % 60)}`;
+  });
+}
+function tick() {
+  $('clock').textContent = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  const due = state.timers.filter((t) => t.end <= Date.now());
+  if (due.length) {
+    state.timers = state.timers.filter((t) => !due.includes(t));
+    guard(save('timers'));
+    chime();
+    for (const t of due) { toast(`Tempo esgotado: ${t.text}`); if (state.settings.speak) speaker.say(`Tempo esgotado: ${t.text}.`); }
+  }
+  showTimers();
+}
+
+// ---------- foto ----------
+function setImage(url) {
+  image = url;
+  $('attachment').hidden = !url;
+  if (url) $('attachment-img').src = url; else $('attachment-img').removeAttribute('src');
+}
+async function readImage(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const k = Math.min(1, 1568 / Math.max(img.naturalWidth, img.naturalHeight));
+    const cv = document.createElement('canvas');
+    cv.width = Math.max(1, Math.round(img.naturalWidth * k));
+    cv.height = Math.max(1, Math.round(img.naturalHeight * k));
+    const g = cv.getContext('2d');
+    g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height);
+    g.drawImage(img, 0, 0, cv.width, cv.height);
+    setImage(cv.toDataURL('image/jpeg', 0.85));
+  } catch { toast('Não consegui abrir essa imagem.'); } finally { URL.revokeObjectURL(url); }
+}
+
+// ---------- configurações ----------
+const form = $('settings-form');
+function fillVoices() {
+  const list = voices();
+  form.voice.innerHTML = '<option value="">Automática</option>' + list.map((v) => `<option value="${esc(v.voiceURI)}">${esc(v.name)} (${esc(v.lang)})</option>`).join('');
+  form.voice.value = list.some((v) => v.voiceURI === state.settings.voice) ? state.settings.voice : '';
+}
+function openSettings() {
+  form.model.innerHTML = MODELS.map((m) => `<option value="${m.id}">${esc(m.label)}</option>`).join('');
+  fillVoices();
+  for (const el of form.elements) if (el.name && el.name !== 'voice') {
+    if (el.type === 'checkbox') el.checked = state.settings[el.name]; else el.value = state.settings[el.name];
+  }
+  if (!form.model.value) form.model.value = MODELS[0].id;
+  $('settings').showModal();
+}
+form.onsubmit = (e) => {
+  e.preventDefault();
+  for (const el of form.elements) if (el.name) state.settings[el.name] = el.type === 'checkbox' ? el.checked : el.type === 'range' ? Number(el.value) : el.value.trim();
+  guard(save('settings'));
+  $('settings').close();
+  showHero();
+};
+$('btn-cancel').onclick = () => $('settings').close();
+$('btn-test-voice').onclick = () => { speaker.stop(); speaker.say('Às suas ordens. Todos os sistemas estão funcionando.', { voice: form.voice.value, rate: form.rate.value }); };
+$('btn-export').onclick = async () => {
+  const name = `jarvis-backup-${new Date().toLocaleDateString('sv')}.json`;
+  const file = new File([exportData()], name, { type: 'application/json' });
+  if (navigator.canShare?.({ files: [file] })) {
+    try { await navigator.share({ files: [file] }); return; } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(file), download: name });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+};
+$('btn-import').onclick = () => $('import-file').click();
+$('import-file').onchange = async (e) => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (!f) return;
+  if (running) return toast('Espere a resposta terminar ou toque em parar.');
+  let data;
+  try { data = parseBackup(await f.text()); } catch (err) { return toast(err.message); }
+  if (!confirm('Restaurar este backup? Ele substitui tudo o que está no JARVIS deste aparelho.')) return;
+  try { await importData(data); } catch { return toast('Não consegui restaurar o backup.'); }
+  chat = null;
+  $('settings').close();
+  showChat(); showPanel(); syncSpeak();
+  toast('Backup restaurado.');
+};
+
+// ---------- controles ----------
+function grow() { const i = $('input'); i.style.height = 'auto'; i.style.height = `${Math.min(i.scrollHeight, 180)}px`; }
+function syncSpeak() { $('btn-voice').setAttribute('aria-pressed', state.settings.speak); }
+$('form').onsubmit = (e) => { e.preventDefault(); if (running) running.abort(); else send(); };
+$('input').oninput = grow;
+$('input').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } };
+$('btn-mic').onclick = () => {
+  if (!canListen) { toast('Este navegador não reconhece fala. Use o microfone do teclado do iPad.'); $('input').focus(); return; }
+  relisten = false;
+  if (listener.active) listener.finish();
+  else if (!running) { speaker.stop(); listener.start(); }
+  refresh();
+};
+$('btn-voice').onclick = () => { state.settings.speak = !state.settings.speak; if (!state.settings.speak) speaker.stop(); guard(save('settings')); syncSpeak(); };
+$('btn-new').onclick = () => { openChat(null); };
+$('btn-settings').onclick = openSettings;
+$('btn-panel').onclick = () => openPanel(!body.classList.contains('panel-open'));
+$('scrim').onclick = () => openPanel(false);
+$('btn-image').onclick = () => $('file').click();
+$('file').onchange = (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) readImage(f); };
+$('attachment-x').onclick = () => setImage(null);
+document.querySelectorAll('[data-tab]').forEach((b) => (b.onclick = () => { tab = b.dataset.tab; showPanel(); }));
+$('add-form').onsubmit = (e) => {
+  e.preventDefault();
+  const text = $('add-input').value.trim();
+  if (!text) return;
+  state[tab].unshift({ id: uid(), created: Date.now(), text, ...(tab === 'tasks' && { due: '', done: false }) });
+  $('add-input').value = '';
+  guard(save(tab));
+  showPanel();
+};
+globalThis.speechSynthesis?.addEventListener?.('voiceschanged', () => { if ($('settings').open) fillVoices(); });
+
+// ---------- início ----------
+try { await load(); } catch (e) { console.error(e); toast('Não consegui abrir os dados salvos. O modo privado do Safari pode impedir isso.'); }
+navigator.storage?.persist?.().catch(() => {});
+syncSpeak(); showChat(); showPanel(); tick(); refresh();
+setInterval(tick, 500);
+reactor($('reactor'), mode);
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(console.error);

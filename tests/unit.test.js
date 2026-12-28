@@ -1,0 +1,108 @@
+import 'fake-indexeddb/auto';
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { answer, BrainError, echoable, newChatConfig, userContent } from '../js/brain.js';
+import { calc } from '../js/calc.js';
+import { localCommand, parseDuration } from '../js/local.js';
+import { plain, render } from '../js/markdown.js';
+import { DEFAULT_SETTINGS, exportData, importData, parseBackup, state } from '../js/store.js';
+import { sentences } from '../js/voice.js';
+
+test('calculadora', () => {
+  for (const [c, v] of [['2+3*4', 14], ['(2+3)*4', 20], ['2^3^2', 512], ['-2^2', -4], ['0,1+0,2', 0.3], ['1.234,5*2', 2469], ['3.5*2', 7], ['15% * 240', 36], ['200+10%', 220], ['200-10%', 180], ['10 ÷ 4', 2.5]])
+    assert.equal(calc(c), v, c);
+  for (const c of ['1/0', '2+', '(1', 'alert(1)', '']) assert.throws(() => calc(c), undefined, c);
+});
+
+test('markdown escapa HTML e recusa links perigosos', () => {
+  const h = render('<img src=x onerror=alert(1)> **oi** [a](javascript:alert(1)) [b](https://x.com/?a="><script>)');
+  assert.ok(!/<img|<script|href="javascript/i.test(h), h);
+  assert.match(h, /<strong>oi<\/strong>/);
+  assert.equal(render('1. a\n2. b\n\n- c'), '<ol><li>a</li><li>b</li></ol><ul><li>c</li></ul>');
+  assert.match(render('|a|b|\n|-|-|\n|1|2|'), /<th>a<\/th>.*<td>2<\/td>/);
+  assert.match(render('```js\n<b>\n```'), /<pre><code>&lt;b&gt;<\/code><\/pre>/);
+  assert.equal(plain('**Oi** [site](https://x.com)'), 'Oi site');
+});
+
+test('frases para a voz', () => {
+  assert.deepEqual(sentences('Olá, senhor. São 3.5 graus. E a'), [['Olá, senhor.', 'São 3.5 graus.'], 'E a']);
+  assert.deepEqual(sentences('```\ncódigo. a'), [[], '```\ncódigo. a']);
+});
+
+test('comandos locais', async () => {
+  assert.equal(parseDuration('timer de 1 hora e 30 minutos'), 5400);
+  assert.equal(parseDuration('timer de cinco minutos'), 300);
+  assert.equal(parseDuration('timer de meia hora'), 1800);
+  assert.match((await localCommand('Jarvis, que horas são?')).text, /\d\d:\d\d/);
+  await localCommand('Nova tarefa: comprar café');
+  assert.equal(state.tasks[0].text, 'comprar café');
+  assert.match((await localCommand('minhas tarefas')).text, /comprar café/);
+  await localCommand('timer de 5 minutos');
+  assert.ok(Math.abs(state.timers[0].end - Date.now() - 300000) < 2000);
+  assert.equal((await localCommand('quanto é 1.000 * 2,5?')).text, '2.500');
+  assert.equal(await localCommand('me conte uma piada'), null);
+});
+
+test('backup não leva a chave e volta igual', async () => {
+  state.settings = { ...DEFAULT_SETTINGS, apiKey: 'segredo-xyz', userName: 'Ana' };
+  const json = exportData();
+  assert.ok(!json.includes('segredo-xyz'));
+  const tasks = state.tasks;
+  state.tasks = [];
+  await importData(parseBackup(json));
+  assert.deepEqual(state.tasks, tasks);
+  assert.equal(state.settings.apiKey, 'segredo-xyz');
+  assert.throws(() => parseBackup('{}'));
+  assert.throws(() => parseBackup('x'));
+});
+
+// Cliente falso: devolve respostas prontas e guarda o que foi enviado.
+function fake(...replies) {
+  const sent = [];
+  return { sent, beta: { messages: { stream(params) {
+    sent.push(structuredClone(params));
+    const on = {}, r = replies.shift();
+    return { on: (k, f) => (on[k] = f), async finalMessage() {
+      for (const b of r.content) if (b.type === 'text') on.text(b.text);
+      return r;
+    } };
+  } } } };
+}
+const text = (t, extra) => ({ type: 'text', text: t, ...extra });
+const chatWith = (q) => ({ ...newChatConfig(DEFAULT_SETTINGS, []), api: [{ role: 'user', content: userContent(q) }], view: [] });
+const run = (chat, client) => answer({ chat, client, settings: DEFAULT_SETTINGS, onText() {}, onStatus() {}, onTool() {} });
+
+test('ciclo de ferramentas só acrescenta ao histórico', async () => {
+  const think = { type: 'thinking', thinking: '', signature: 'x' };
+  const c = fake(
+    { stop_reason: 'tool_use', content: [think, { type: 'tool_use', id: 'a', name: 'calcular', input: { conta: '6*7' } }, { type: 'tool_use', id: 'b', name: 'constructor', input: {} }] },
+    { stop_reason: 'pause_turn', content: [text('Vou ver.')] },
+    { stop_reason: 'end_turn', content: [text('Dá 42.', { citations: [{ type: 'web_search_result_location', url: 'https://x.com', title: 'X' }] })] });
+  const chat = chatWith('6*7?');
+  const r = await run(chat, c);
+  assert.equal(r.text, 'Vou ver.\n\nDá 42.');
+  assert.deepEqual(r.sources, [{ url: 'https://x.com', label: 'X' }]);
+  assert.deepEqual(chat.api.map((m) => m.role), ['user', 'assistant', 'user', 'assistant', 'assistant']);
+  const [a, b] = chat.api[2].content;
+  assert.equal(a.content, '42');
+  assert.equal(b.is_error, true);
+  c.sent.forEach((p, i) => {
+    assert.deepEqual(p.messages, chat.api.slice(0, p.messages.length));
+    assert.deepEqual([p.system, p.tools], [c.sent[0].system, c.sent[0].tools], `pedido ${i}`);
+  });
+});
+
+test('recusa volta o histórico; corte não executa ferramenta', async () => {
+  const chat = chatWith('x');
+  await assert.rejects(run(chat, fake({ stop_reason: 'refusal', content: [] })), BrainError);
+  assert.equal(chat.api.length, 0);
+  const chat2 = chatWith('x'), n = state.notes.length;
+  await assert.rejects(run(chat2, fake({ stop_reason: 'max_tokens', content: [{ type: 'tool_use', id: 'a', name: 'criar_nota', input: { texto: 'cort' } }] })), BrainError);
+  assert.equal(state.notes.length, n);
+  assert.equal(chat2.api.length, 1);
+});
+
+test('troca de modelo: remove raciocínio e chamadas anteriores à troca', () => {
+  const out = echoable([{ type: 'thinking' }, text('a'), { type: 'tool_use', id: '1' }, { type: 'server_tool_use', id: '2' }, { type: 'web_search_tool_result', tool_use_id: '2' }, { type: 'server_tool_use', id: '3' }, { type: 'fallback' }, { type: 'thinking' }, text('b')]);
+  assert.deepEqual(out.map((b) => b.type), ['text', 'server_tool_use', 'web_search_tool_result', 'fallback', 'thinking', 'text']);
+});
