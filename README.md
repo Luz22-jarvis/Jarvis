@@ -64,6 +64,12 @@ O JARVIS fala todas as respostas, digitadas ou por voz. Para ativar ou desativar
 
 Toque no núcleo para interromper uma resposta. Para desligar, toque em **Desativar microfone** ou diga "encerrar conversa".
 
+### Ajustar a voz
+
+Nas configurações, em **Voz**, há controles separados de tom (padrão 0,80), velocidade (0,90), volume (1,00) e volume dos efeitos sonoros (15%; zero desliga). A escolha automática prefere Ricardo, Felipe e outras vozes masculinas brasileiras.
+
+O JARVIS só usa as vozes que o Safari informa. Para baixar outras, abra nos Ajustes do iPad **Acessibilidade → Conteúdo Falado → Vozes → Português** (o nome pode mudar com a versão) e reabra o JARVIS. O Safari pode não listar todas as vozes baixadas.
+
 ### Quanto dá para usar de graça
 
 A Cloudflare dá 10.000 "neurons" por dia, renovados às 21h no horário de Brasília. Pela estimativa deste projeto, são pouco mais de cem trocas curtas por dia; fotos e conversas longas gastam mais. No plano Free, quando a cota acaba, o JARVIS avisa e nada é cobrado.
@@ -78,7 +84,7 @@ Para quem tem a idade exigida. Sem ela, tudo funciona com a voz do iPad.
 
 1. Em [elevenlabs.io](https://elevenlabs.io), abra **Developers → API Keys** e crie uma chave com acesso a **Text to Speech**, **Speech to Text** e leitura de **Voices**.
 2. Na Cloudflare, adicione-a como **Secret** com o nome `ELEVENLABS_API_KEY`.
-3. No JARVIS, toque em **Conectar**, escolha a voz e salve.
+3. No JARVIS, toque em **Conectar**, escolha a voz em **Voz da ElevenLabs** e salve. Enquanto nenhuma for escolhida, vale a voz do aparelho.
 
 O plano gratuito tem um limite mensal, e as vozes da biblioteca não funcionam nele pela API. Se os créditos acabarem, entra a voz do iPad.
 
@@ -134,13 +140,14 @@ Quem tiver créditos na [Anthropic](https://platform.claude.com) pode cadastrar 
 | `worker/index.js`, `wrangler.jsonc` | IA gratuita, transcrição e proteção das chaves |
 | `js/server.js` | Comunicação do app com o servidor |
 | `js/mic.js`, `js/mic-worklet.js` | Microfone e detecção de fala |
-| `js/voice.js` | Fala e som |
+| `js/voice.js` | Fala, escolha da voz e som |
+| `js/sounds.js` | Efeitos sonoros |
 | `js/store.js` | Dados no aparelho e backup |
 | `js/markdown.js`, `js/calc.js`, `js/reactor.js` | Formatação, calculadora e animação |
 | `sw.js`, `manifest.webmanifest` | Uso offline e instalação na tela inicial |
 | `vendor/` | SDK oficial da Anthropic, já empacotado |
 
-Para mudar a personalidade, edite o texto em `newChatConfig`, no arquivo `js/brain.js`.
+Para mudar a personalidade, edite o texto em `newChatConfig`, no arquivo `js/brain.js`. O nome e a voz padrão ficam em `PROFILE`, no arquivo `js/store.js`.
 
 ## Desenvolvimento
 

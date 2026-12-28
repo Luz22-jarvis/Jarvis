@@ -4,8 +4,17 @@ import { hasCloudVoice, synthesize } from './server.js';
 import { state } from './store.js';
 
 const synth = globalThis.speechSynthesis;
-export const voices = () => (synth?.getVoices() ?? []).filter((v) => /^pt/i.test(v.lang))
-  .sort((a, b) => (b.lang === 'pt-BR') - (a.lang === 'pt-BR'));
+// Vozes masculinas brasileiras conhecidas, por ordem de preferência: Apple, Microsoft e outras.
+const MALE = ['ricardo', 'felipe', 'daniel', 'antonio', 'antônio', 'reed', 'rocko', 'eddy', 'grandpa', 'julio', 'fabio', 'humberto', 'donato', 'nicolau', 'valerio'];
+const place = (v) => MALE.findIndex((n) => new RegExp(`(^|[^\\p{L}])${n}([^\\p{L}]|$)`, 'iu').test(v.name));
+const brazilian = (v) => /^pt[-_]br/i.test(v.lang);
+export const isMale = (v) => place(v) >= 0;
+/** Vozes em português instaladas; a primeira é a escolha automática. */
+export function rankVoices(list) {
+  const score = (v) => (brazilian(v) ? 0 : 100) + (isMale(v) ? place(v) : 50);
+  return list.filter((v) => /^pt/i.test(v.lang)).sort((a, b) => score(a) - score(b));
+}
+export const voices = () => rankVoices([...(synth?.getVoices() ?? [])]);
 
 /** Separa frases completas do começo do texto; devolve [frases, resto]. */
 export function sentences(buf) {
@@ -13,7 +22,7 @@ export function sentences(buf) {
   if ((buf.match(/```/g)?.length ?? 0) % 2) return [[], buf];
   const out = [];
   let from = 0;
-  for (const m of buf.matchAll(/(?<!\b\d+)[.!?…:]+["”)]*\s+|\n+/g)) {
+  for (const m of buf.matchAll(/(?<!\b(?:\d+|Sra?|Dra?|Profa?))[.!?…:]+["”)]*\s+|\n+/g)) {
     const s = plain(buf.slice(from, m.index + m[0].length));
     if (/[\p{L}\p{N}]/u.test(s)) out.push(s);
     from = m.index + m[0].length;
@@ -21,14 +30,19 @@ export function sentences(buf) {
   return [out, buf.slice(from)];
 }
 
+const TITLES = { sr: 'senhor', sra: 'senhora', dr: 'doutor', dra: 'doutora' };
+/** Escreve abreviações por extenso: "Sr. Luz" vira "senhor Luz" na fala. */
+export const aloud = (text) => text.replace(/\b(Sra?|Dra?)\.(?=\s+\p{L})/giu, (_, t) => TITLES[t.toLowerCase()]);
+const num = (v, fallback) => (v === '' || v == null || Number.isNaN(Number(v)) ? fallback : Number(v));
+
 const LETTER = /[\p{L}\p{N}]/u;
 /** Opção de voz para não usar a ElevenLabs mesmo com ela conectada. */
 export const DEVICE_VOICE = 'aparelho';
 /** O navegador ainda não liberou o som: falta um toque da pessoa. */
 class Blocked extends Error {}
 export class Speaker {
-  /** onChange: começou ou parou de falar. onError: a voz da ElevenLabs falhou e a do aparelho assumiu. onBlocked: falta um toque para liberar o som. */
-  constructor({ onChange, onError, onBlocked }) { Object.assign(this, { onChange, onError, onBlocked }); this.items = []; this.buf = ''; this.ctrl = new AbortController(); }
+  /** onChange: começou ou parou de falar. onError: a voz da ElevenLabs falhou e a do aparelho assumiu. onBlocked: falta um toque para liberar o som. onDone: terminou de falar sem ser interrompido. */
+  constructor({ onChange, onError, onBlocked, onDone }) { Object.assign(this, { onChange, onError, onBlocked, onDone }); this.items = []; this.buf = ''; this.ctrl = new AbortController(); }
   get speaking() { return this.items.length > 0 && !this.blocked; }
   /** Volume da fala, de 0 a 1, para a animação. */
   get level() {
@@ -76,7 +90,7 @@ export class Speaker {
     const cloud = hasCloudVoice(opts) && opts.voiceId && opts.voiceId !== DEVICE_VOICE;
     if (!cloud && !synth) return;
     // Divide frases enormes; junta frases curtas que ainda não foram pedidas, para soar contínuo.
-    for (const part of text.match(/.{1,600}(?:\s|$)|.{1,600}/gs) ?? []) {
+    for (const part of aloud(text).match(/.{1,600}(?:\s|$)|.{1,600}/gs) ?? []) {
       const last = this.items.at(-1);
       if (cloud && last?.cloud && !last.audio && last.text.length + part.length < 280) last.text += ` ${part}`;
       else this.items.push({ text: part, opts, cloud, previous: last?.text });
@@ -95,7 +109,7 @@ export class Speaker {
   async next() {
     const it = this.items[0];
     this.active = it;
-    if (!it) return this.onChange();
+    if (!it) { this.onChange(); this.onDone(); return; }
     this.prefetch();
     let ok = false;
     if (it.cloud) try {
@@ -121,7 +135,8 @@ export class Speaker {
     if (ctx.state !== 'running') await Promise.race([ctx.resume(), new Promise((r) => setTimeout(r, 1000))]);
     if (this.active !== it) return;
     if (ctx.state !== 'running') throw new Blocked();
-    if (!this.meter) { this.meter = ctx.createAnalyser(); this.meter.fftSize = 1024; this.samples = new Float32Array(1024); this.meter.connect(ctx.destination); }
+    if (!this.meter) { this.meter = ctx.createAnalyser(); this.meter.fftSize = 1024; this.samples = new Float32Array(1024); this.gain = ctx.createGain(); this.meter.connect(this.gain).connect(ctx.destination); }
+    this.gain.gain.value = num(it.opts.volume, 1);
     const src = (this.source = ctx.createBufferSource());
     src.buffer = audio;
     src.connect(this.meter);
@@ -142,7 +157,7 @@ export class Speaker {
     const list = voices(), v = list.find((x) => x.voiceURI === opts.voice) ?? list[0];
     if (v) u.voice = v;
     u.lang = v?.lang ?? 'pt-BR';
-    u.rate = Number(opts.rate) || 1;
+    u.rate = num(opts.rate, 0.9); u.pitch = num(opts.pitch, 0.8); u.volume = num(opts.volume, 1);
     return new Promise((done) => {
       this.finish = done;
       let started = false;

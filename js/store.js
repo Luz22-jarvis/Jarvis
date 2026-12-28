@@ -2,12 +2,16 @@
 export const uid = () =>
   globalThis.crypto?.randomUUID?.() ?? Date.now().toString(36) + Math.random().toString(36).slice(2);
 
+/** Jeito de falar padrão. Aumente "profile" ao mudar, para valer também em quem já usa o app. */
+const PROFILE = { profile: 2, userName: 'Sr. Luz', voiceId: 'aparelho', voice: '', rate: 0.9, pitch: 0.8, volume: 1, fxVolume: 0.15, speak: true };
 export const DEFAULT_SETTINGS = {
-  userName: '', city: '', brain: 'gratis', effort: 'medium', webSearch: true,
-  serverUrl: '', accessCode: '', cloudEars: false, cloudVoice: false, voiceId: '',
+  ...PROFILE, city: '', brain: 'gratis', effort: 'medium', webSearch: true,
+  serverUrl: '', accessCode: '', cloudEars: false, cloudVoice: false,
   apiKey: '', // versões antigas guardavam a chave aqui; some ao conectar o servidor
-  voice: '', rate: 1, speak: true, continuous: true,
+  continuous: true,
 };
+/** Junta o que estava salvo aos padrões; troca o jeito de falar uma única vez a cada perfil novo. */
+export const withDefaults = (saved) => ({ ...DEFAULT_SETTINGS, ...saved, ...((saved.profile ?? 1) < PROFILE.profile && PROFILE) });
 const LISTS = ['tasks', 'notes', 'memories', 'timers'];
 
 export const state = { settings: { ...DEFAULT_SETTINGS }, tasks: [], notes: [], memories: [], timers: [], chats: [] };
@@ -35,12 +39,14 @@ async function tx(mode, fn) {
 export async function load() {
   const keys = await tx('readonly', (s) => s.getAllKeys());
   const values = await tx('readonly', (s) => s.getAll());
+  let old = false;
   keys.forEach((k, i) => {
-    if (k === 'settings') state.settings = { ...DEFAULT_SETTINGS, ...values[i] };
+    if (k === 'settings') { state.settings = withDefaults(values[i]); if (values[i].profile !== state.settings.profile) old = true; }
     else if (LISTS.includes(k)) state[k] = values[i];
     else if (k.startsWith('chat:')) state.chats.push(values[i]);
   });
   state.chats.sort((a, b) => b.updated - a.updated);
+  if (old) await save('settings');
 }
 
 export const save = (key) => tx('readwrite', (s) => s.put(state[key], key));

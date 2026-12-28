@@ -46,3 +46,27 @@ export function reactor(canvas, getMode, getLevel) {
   }
   requestAnimationFrame(draw);
 }
+/** Ondas sonoras: três linhas que crescem com o volume da fala. */
+export function waves(canvas, getLevel) {
+  const g = canvas.getContext('2d'), W = canvas.width, H = canvas.height;
+  const still = matchMedia('(prefers-reduced-motion: reduce)');
+  let level = 0;
+  function draw(now) {
+    requestAnimationFrame(draw);
+    if (getComputedStyle(canvas).visibility === 'hidden' || !canvas.offsetParent) { level = 0; return; }
+    const target = still.matches ? 0.4 : getLevel(), t = still.matches ? 0 : now / 1000;
+    level += (target - level) * (target > level ? 0.5 : 0.14);
+    canvas.dataset.level = level.toFixed(2);
+    g.clearRect(0, 0, W, H);
+    for (const [k, speed, size, alpha] of [[2.2, 5, 1, 0.95], [3.4, -7, 0.65, 0.5], [5.1, 9, 0.4, 0.3]]) {
+      g.beginPath();
+      for (let x = 0; x <= W; x += 4) {
+        const edge = Math.sin(x / W * Math.PI) ** 2; // some nas pontas
+        const y = H / 2 + Math.sin(x / W * T * k + t * speed) * edge * size * (0.06 + level) * H * 0.46;
+        if (x) g.lineTo(x, y); else g.moveTo(x, y);
+      }
+      g.lineWidth = 3; g.strokeStyle = `rgba(${CYAN},${alpha})`; g.stroke();
+    }
+  }
+  requestAnimationFrame(draw);
+}

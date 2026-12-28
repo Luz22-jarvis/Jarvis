@@ -1,11 +1,12 @@
 import { adopt, answer, explain, FREE, MODELS, newChatConfig, recordLocal, userMessage } from './brain.js';
 import { localCommand } from './local.js';
 import { esc, link, render, safeUrl } from './markdown.js';
-import { reactor } from './reactor.js';
+import { reactor, waves } from './reactor.js';
+import { Effects } from './sounds.js';
 import { canCapture, Mic } from './mic.js';
 import { cloudVoices, hasAI, hasCloudEars, hasServer, newCode, normalizeUrl, status, transcribe } from './server.js';
 import { deleteChat, exportData, importData, load, parseBackup, save, saveChat, state, uid } from './store.js';
-import { audioMode, canListen, chime, DEVICE_VOICE, Listener, Speaker, unlockAudio, voices } from './voice.js';
+import { audioMode, canListen, chime, DEVICE_VOICE, isMale, Listener, Speaker, unlockAudio, voices } from './voice.js';
 
 const $ = (id) => document.getElementById(id);
 const body = document.body;
@@ -25,6 +26,8 @@ function refresh() {
   body.classList.toggle('busy', !!running);
   body.classList.toggle('live', live);
   body.classList.toggle('speaking', m === 'speaking');
+  for (const li of $('signals').children) li.classList.toggle('on', li.dataset.on.split(' ').includes(m));
+  fx.processing(m === 'thinking');
   $('core').setAttribute('aria-label', m === 'speaking' ? 'Interromper a fala' : live ? 'Desativar microfone' : 'Ativar microfone');
   $('btn-send').setAttribute('aria-label', running ? 'Parar resposta' : 'Enviar');
   for (const b of [$('btn-mic'), $('btn-live')]) b.setAttribute('aria-pressed', live);
@@ -49,7 +52,9 @@ let transcribing = null;   // AbortController da transcrição em andamento
 let resumeTimer = 0;
 let wakeLock = null;
 
+const fx = new Effects(() => state.settings.fxVolume);
 const speaker = new Speaker({
+  onDone: () => { if (!running) fx.play('finish'); },
   onChange: () => { if (speaker.speaking) hush(); else hear(); refresh(); },
   onError: (e) => toast(`${e.message} Usando a voz do aparelho.`),
   onBlocked: () => toast(`${TAP}.`),
@@ -99,7 +104,7 @@ function hear() {
     if (!live || running || transcribing || speaker.speaking) return;
     if (mic.open) mic.resume(); else listener.start();
     refresh();
-  }, 350);
+  }, 450); // também deixa os efeitos sonoros terminarem
 }
 function hush() { clearTimeout(resumeTimer); mic.pause(); listener.cancel(); }
 
@@ -119,6 +124,7 @@ async function startLive() {
     }
     if (!live) { mic.stop(); return; } // desativado enquanto o iPad pedia permissão
   } else if (!running) listener.start(); // o Safari exige que comece dentro do toque
+  fx.play('start');
   hear();
   try { wakeLock = await navigator.wakeLock?.request('screen'); if (!live) wakeLock?.release(); } catch { /* a tela pode apagar */ }
 }
@@ -223,7 +229,7 @@ async function send(said) {
   let frame = 0;
   const paintSoon = () => { frame ||= requestAnimationFrame(() => { frame = 0; paint(); }); };
   const speak = () => state.settings.speak;
-  let streamed = false; // algumas respostas curtas, como "Feito.", chegam prontas
+  let ok = false, streamed = false; // algumas respostas curtas, como "Feito.", chegam prontas
 
   try {
     if (!hasAI() || !navigator.onLine) {
@@ -248,6 +254,7 @@ async function send(said) {
       reply.sources = res.sources;
       if (speak()) { if (!streamed) speaker.push(res.text); speaker.flush(); }
     }
+    ok = true;
   } catch (e) {
     speaker.stop();
     if (ctrl.signal.aborted) reply.text ||= 'Interrompido.';
@@ -267,6 +274,7 @@ async function send(said) {
     cancelAnimationFrame(frame);
     delete reply.pending;
     running = null; step = '';
+    if (ok && !speaker.items.length) fx.play('finish'); // se ainda está falando, o som vem no fim da fala
     if (c.view.length) guard(saveChat(c));
     else { state.chats = state.chats.filter((x) => x !== c); chat = null; }
     if (c.view.length > viewStart) paint(); else showChat();
@@ -389,12 +397,21 @@ async function readImage(file) {
 const form = $('settings-form');
 function fillVoices() {
   const list = voices();
-  form.voice.innerHTML = '<option value="">Automática</option>' + list.map((v) => `<option value="${esc(v.voiceURI)}">${esc(v.name)} (${esc(v.lang)})</option>`).join('');
+  form.voice.innerHTML = `<option value="">Automática${list[0] ? `: ${esc(list[0].name)}` : ''}</option>`
+    + list.map((v) => `<option value="${esc(v.voiceURI)}">${esc(v.name)} (${esc(v.lang)}${isMale(v) ? ', masculina' : ''})</option>`).join('');
+  $('voice-hint').textContent = !list.length ? 'O navegador ainda não informou as vozes em português. Será usada a voz padrão.'
+    : list.some(isMale) ? 'A escolha automática prefere Ricardo, Felipe ou outra voz masculina brasileira.'
+    : 'Não encontrei voz masculina brasileira neste aparelho. Escolha outra na lista ou deixe o tom mais grave.';
   const { voice } = state.settings;
   // O iPad às vezes demora a listar as vozes: não perde a escolha por isso.
   if (voice && !list.some((v) => v.voiceURI === voice)) form.voice.add(new Option('Voz já escolhida', voice));
   form.voice.value = voice;
 }
+function showRanges() {
+  for (const el of form.querySelectorAll('[type=range]')) el.previousElementSibling.textContent = el.name === 'fxVolume' ? `${Math.round(el.value * 100)}%` : Number(el.value).toFixed(2).replace('.', ',');
+}
+form.addEventListener('input', showRanges);
+form.fxVolume.onchange = () => new Effects(() => form.fxVolume.value).play('start');
 function openSettings() {
   form.brain.innerHTML = MODELS.map((m) => `<option value="${m.id}">${esc(m.label)}</option>`).join('');
   fillVoices();
@@ -402,7 +419,7 @@ function openSettings() {
     if (el.type === 'checkbox') el.checked = state.settings[el.name]; else el.value = state.settings[el.name];
   }
   if (!form.brain.value) form.brain.value = FREE;
-  showPaid();
+  showPaid(); showRanges();
   form.accessCode.type = 'password';
   cloud = { ok: state.settings.cloudVoice, ears: state.settings.cloudEars, url: state.settings.serverUrl, code: state.settings.accessCode };
   fillCloudVoices(knownVoices);
@@ -450,6 +467,7 @@ async function tryConnect() {
       ok = knownVoices.length > 0;
       lines.push(!ok ? 'Sua conta da ElevenLabs não tem vozes. Vou usar a do aparelho.'
         : knownVoices.some((v) => v.br) ? 'Voz da ElevenLabs conectada.' : 'Voz da ElevenLabs conectada, mas nenhuma é brasileira.');
+      if (ok && form.voiceId.value === DEVICE_VOICE) lines.push('Para usá-la, escolha uma na seção Voz.');
     } catch (e) { voiceProblem = e.message; lines.push(`${e.message} Vou usar a voz do aparelho.`); }
     cloud = { ok, ears: st.ouvir, claude: st.claude, problem: ai && !voiceProblem ? '' : lines.join(' '), url: draft.serverUrl, code: draft.accessCode };
     out.textContent = `${lines.join(' ')} Toque em Salvar.`;
@@ -489,7 +507,7 @@ $('btn-cancel').onclick = () => $('settings').close();
 $('btn-test-voice').onclick = () => {
   const draft = { serverUrl: cloud.url, accessCode: cloud.code };
   speaker.stop();
-  speaker.say('Às suas ordens. Todos os sistemas estão funcionando.', { ...draft, cloudVoice: cloud.ok, voiceId: form.voiceId.value, voice: form.voice.value, rate: form.rate.value });
+  speaker.say(`Às suas ordens${form.userName.value.trim() ? `, ${form.userName.value.trim()}` : ''}. Todos os sistemas estão funcionando.`, { ...draft, cloudVoice: cloud.ok, voiceId: form.voiceId.value, voice: form.voice.value, rate: form.rate.value, pitch: form.pitch.value, volume: form.volume.value });
 };
 $('btn-export').onclick = async () => {
   const name = `jarvis-backup-${new Date().toLocaleDateString('sv')}.json`;
@@ -551,4 +569,5 @@ navigator.storage?.persist?.().catch(() => {});
 audioMode(false); syncSpeak(); showChat(); showPanel(); tick(); refresh();
 setInterval(tick, 500);
 reactor($('reactor'), mode, () => (speaker.speaking ? speaker.level : mic.level));
+waves($('waves'), () => speaker.level);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(console.error);

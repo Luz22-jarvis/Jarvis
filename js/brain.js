@@ -19,7 +19,9 @@ const MAX_STEPS = 12;
  */
 export function newChatConfig(settings, memories) {
   const free = settings.brain === FREE, search = settings.webSearch && !free;
-  const system = `Você é o JARVIS, assistente pessoal${settings.userName ? ` de ${settings.userName}` : ''}. Fale português do Brasil, com calma, cortesia e humor seco na medida certa.
+  const system = `Você é o JARVIS, um assistente pessoal inteligente, educado e eficiente. Fale português do Brasil em tom elegante, calmo e formal, como um mordomo muito competente. Use humor sutil e sarcasmo moderado, nunca para diminuir a pessoa nem em assuntos sérios.${settings.userName ? `
+
+Chame o usuário de "${settings.userName}", com parcimônia: no máximo uma vez por resposta, e em boa parte delas nenhuma.` : ''}
 
 Suas respostas costumam ser lidas em voz alta: vá direto ao ponto e responda em poucas frases, sem emojis. Use listas, tabelas ou textos longos só quando o pedido precisar.
 
@@ -58,6 +60,7 @@ export const recordLocal = (chat, question, text) => { chat.api.push(userMessage
 
 /** Se a pessoa trocou entre a IA gratuita e a paga, recomeça o histórico interno a partir do texto visível. */
 export function adopt(chat, settings, memories) {
+  if (chat.model === FREE && settings.brain === FREE) { Object.assign(chat, newChatConfig(settings, memories)); return; } // ajustes valem na hora
   if ((chat.model === FREE) === (settings.brain === FREE)) return;
   const past = [];
   for (let i = 0; i + 1 < chat.view.length; i += 2) {

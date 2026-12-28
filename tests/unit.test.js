@@ -5,8 +5,8 @@ import { answer, BrainError, echoable, newChatConfig, userContent } from '../js/
 import { calc } from '../js/calc.js';
 import { localCommand, parseDuration } from '../js/local.js';
 import { plain, render } from '../js/markdown.js';
-import { DEFAULT_SETTINGS, exportData, importData, parseBackup, state } from '../js/store.js';
-import { sentences } from '../js/voice.js';
+import { DEFAULT_SETTINGS, exportData, importData, parseBackup, state, withDefaults } from '../js/store.js';
+import { aloud, isMale, rankVoices, sentences } from '../js/voice.js';
 
 test('calculadora', () => {
   for (const [c, v] of [['2+3*4', 14], ['(2+3)*4', 20], ['2^3^2', 512], ['-2^2', -4], ['0,1+0,2', 0.3], ['1.234,5*2', 2469], ['3.5*2', 7], ['15% * 240', 36], ['200+10%', 220], ['200-10%', 180], ['10 ÷ 4', 2.5]])
@@ -122,4 +122,26 @@ test('recusa volta o histórico; corte não executa ferramenta', async () => {
 test('troca de modelo: remove raciocínio e chamadas anteriores à troca', () => {
   const out = echoable([{ type: 'thinking' }, text('a'), { type: 'tool_use', id: '1' }, { type: 'server_tool_use', id: '2' }, { type: 'web_search_tool_result', tool_use_id: '2' }, { type: 'server_tool_use', id: '3' }, { type: 'fallback' }, { type: 'thinking' }, text('b')]);
   assert.deepEqual(out.map((b) => b.type), ['text', 'server_tool_use', 'web_search_tool_result', 'fallback', 'thinking', 'text']);
+});
+
+test('voz: prefere Ricardo, Felipe e outras masculinas brasileiras', () => {
+  const v = (name, lang) => ({ name, lang });
+  const all = [v('Samantha', 'en-US'), v('Joana', 'pt-PT'), v('Luciana', 'pt-BR'), v('Reed (Português (Brasil))', 'pt-BR'), v('Felipe (Aprimorada)', 'pt_BR'), v('Ricardo', 'pt-BR')];
+  assert.deepEqual(rankVoices(all).map((x) => x.name.split(' ')[0]), ['Ricardo', 'Felipe', 'Reed', 'Luciana', 'Joana']);
+  assert.equal(rankVoices(all.slice(0, 3))[0].name, 'Luciana');
+  assert.ok(!isMale(v('Daniela', 'pt-BR')));
+});
+test('"Sr. Luz" não quebra a frase e é lido por extenso', () => {
+  assert.deepEqual(sentences('Pois não, Sr. Luz. Já fiz. '), [['Pois não, Sr. Luz.', 'Já fiz.'], '']);
+  assert.equal(aloud('Pois não, Sr. Luz. A Dra. Ana ligou.'), 'Pois não, senhor Luz. A doutora Ana ligou.');
+});
+test('padrões de voz e personalidade, aplicados uma única vez a quem já usava', () => {
+  const d = DEFAULT_SETTINGS;
+  assert.deepEqual([d.userName, d.rate, d.pitch, d.volume, d.fxVolume, d.speak, d.voiceId], ['Sr. Luz', 0.9, 0.8, 1, 0.15, true, 'aparelho']);
+  const old = withDefaults({ userName: 'Luz', rate: 1, speak: false, serverUrl: 'https://a.workers.dev', accessCode: 'c', city: 'Recife', cloudEars: true });
+  assert.deepEqual([old.userName, old.rate, old.speak, old.serverUrl, old.accessCode, old.city, old.cloudEars], ['Sr. Luz', 0.9, true, 'https://a.workers.dev', 'c', 'Recife', true]);
+  assert.deepEqual([withDefaults({ ...old, rate: 1.2, speak: false }).rate, withDefaults({ ...old, speak: false }).speak], [1.2, false]);
+  const { system } = newChatConfig(d, []);
+  assert.match(system, /Chame o usuário de "Sr\. Luz", com parcimônia/);
+  assert.match(system, /sarcasmo moderado/);
 });

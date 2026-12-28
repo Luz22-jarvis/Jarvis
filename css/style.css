@@ -46,6 +46,17 @@ input:not([type=checkbox],[type=range]),select{min-height:44px;padding:8px 12px;
 #core{border:0;transition:width .25s;background:none;padding:0;border-radius:50%;width:min(320px,36vh,70vw);aspect-ratio:1}
 #reactor{width:100%;height:100%;display:block}
 #caption{margin:4px 0 8px;color:var(--muted);text-align:center;min-height:1.5em}
+#waves{width:min(320px,70vw);height:40px;visibility:hidden}
+.speaking #waves{visibility:visible}
+.chatting:not(.speaking) #waves{display:none}
+.controls{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:10px 20px}
+#signals{display:flex;gap:16px;list-style:none;margin:0;padding:0;font-size:14px;color:var(--muted)}
+#signals li{display:flex;align-items:center;gap:7px}
+#signals li::before{content:"";width:9px;height:9px;border-radius:50%;background:var(--line)}
+#signals .on{color:var(--text)}
+#signals .on::before{background:var(--glow);box-shadow:0 0 8px var(--glow);animation:pulse 1.1s ease-in-out infinite alternate}
+#signals [data-on~=ready].on::before{background:var(--amber);box-shadow:0 0 8px var(--amber)}
+@keyframes pulse{to{opacity:.45}}
 #btn-live{display:inline-flex;align-items:center;gap:8px;min-height:48px;padding:0 20px;border-radius:24px;border:1px solid var(--glow);background:none;color:var(--glow);font-weight:600}
 #btn-live[aria-pressed=true]{border-color:var(--amber);color:var(--amber)}
 #btn-live[aria-pressed=false] .slash{display:none}
@@ -100,6 +111,7 @@ dialog h2{margin:0 0 12px;font-size:22px}
 dialog label{display:block;margin-bottom:14px;font-size:15px;color:var(--muted)}
 dialog label input,dialog label select{display:block;margin-top:4px;color:var(--text);font-size:17px}
 dialog input[type=range]{width:100%;min-height:44px;accent-color:var(--glow)}
+dialog output{float:right;color:var(--text);font-variant-numeric:tabular-nums}
 dialog .check{display:flex;gap:10px;align-items:center;color:var(--text);min-height:44px;margin:0}
 dialog .check input{width:22px;height:22px;margin:0;flex:none;accent-color:var(--glow)}
 fieldset{border:0;border-top:1px solid var(--line);padding:14px 0 8px;margin:0}legend{padding:0 10px 0 0;font-weight:600}
@@ -117,4 +129,4 @@ fieldset{border:0;border-top:1px solid var(--line);padding:14px 0 8px;margin:0}l
 }
 @media (max-width:480px){#clock{display:none}.brand{gap:8px}.brand strong{letter-spacing:.12em}.top{gap:0}}
 @media (max-height:480px){.chatting #stage{display:none}}
-@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
