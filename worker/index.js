@@ -1,8 +1,14 @@
-// Servidor do JARVIS: guarda as chaves e repassa os pedidos do app à Anthropic e à ElevenLabs.
-// Segredos: ANTHROPIC_API_KEY, ELEVENLABS_API_KEY e CODIGO_ACESSO (a senha que o app envia).
+// Servidor do JARVIS: responde com a IA gratuita da Cloudflare e guarda as chaves dos outros serviços.
+// Segredo obrigatório: CODIGO_ACESSO (a senha que o app envia).
+// Opcionais: ELEVENLABS_API_KEY (voz) e ANTHROPIC_API_KEY (IA paga).
 const ELEVEN = 'https://api.elevenlabs.io';
 const MAX_AUDIO = 2_000_000; // cerca de 60 s de voz
 const MAX_TEXT = 1000;
+const MAX_CHAT = 4_000_000; // cabe uma foto
+// Fora da lista de modelos só para o plano pago (conferida em 28/12/2026) e econômicos na cota diária.
+// Se um sair do catálogo gratuito ou estiver lotado, tenta o próximo. Os dois primeiros também entendem fotos.
+const FREE_MODELS = ['@cf/meta/llama-4-scout-17b-16e-instruct', '@cf/mistralai/mistral-small-3.1-24b-instruct', '@cf/meta/llama-3.3-70b-instruct-fp8-fast'];
+const EARS = '@cf/openai/whisper-large-v3-turbo';
 
 class Fail extends Error {
   constructor(status, type, message) { super(message); this.status = status; this.type = type; }
@@ -37,6 +43,57 @@ async function chat(request, env, url) {
   const out = new Headers();
   for (const h of ['content-type', 'request-id', 'retry-after', 'x-should-retry']) if (r.headers.has(h)) out.set(h, r.headers.get(h));
   return new Response(r.body, { status: r.status, headers: out });
+}
+
+function aiFailure(e) {
+  console.error('Workers AI', e?.message);
+  if (/3036|daily free allocation/i.test(`${e?.internalCode} ${e?.code} ${e?.message}`))
+    return new Fail(429, 'jarvis_cota', 'A cota gratuita de hoje acabou. Ela volta às 21h, no horário de Brasília. Nada foi cobrado.');
+  return new Fail(424, 'jarvis_ia', 'A IA gratuita não conseguiu atender agora. Tente de novo em instantes.');
+}
+const needAI = (env) => { if (!env.AI) throw new Fail(424, 'jarvis_config', 'O servidor está sem a ligação AI. Publique de novo a versão atual do repositório.'); };
+
+/** IA gratuita. O servidor escolhe o modelo e o tamanho da resposta; o app só manda a conversa. */
+async function think(request, env) {
+  needAI(env);
+  if (Number(request.headers.get('content-length')) > MAX_CHAT) throw new Fail(413, 'jarvis_pedido', 'A conversa ficou grande demais. Abra uma nova.');
+  const b = await request.json().catch(() => null);
+  if (!Array.isArray(b?.messages) || !b.messages.length) throw new Fail(400, 'jarvis_pedido', 'Pedido inválido.');
+  const models = [...new Set([env.MODELO_GRATUITO, ...FREE_MODELS].filter(Boolean))];
+  let error;
+  for (const model of models) try {
+    const out = await env.AI.run(model, {
+      messages: b.messages, stream: true, max_tokens: 1500,
+      ...(Array.isArray(b.tools) && b.tools.length && { tools: b.tools }),
+    });
+    return new Response(out, { headers: { 'content-type': 'text/event-stream' } });
+  } catch (e) {
+    error = aiFailure(e);
+    if (error.type === 'jarvis_cota') break; // a cota é da conta inteira: outro modelo não adianta
+  }
+  throw error;
+}
+
+/** Whisper precisa de um arquivo: coloca o cabeçalho WAV no PCM e codifica em base64. */
+function wavBase64(pcm) {
+  const all = new Uint8Array(44 + pcm.byteLength), v = new DataView(all.buffer);
+  const word = (at, s) => { for (let i = 0; i < 4; i++) all[at + i] = s.charCodeAt(i); };
+  word(0, 'RIFF'); v.setUint32(4, 36 + pcm.byteLength, true); word(8, 'WAVE'); word(12, 'fmt ');
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, 16000, true); v.setUint32(28, 32000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  word(36, 'data'); v.setUint32(40, pcm.byteLength, true);
+  all.set(new Uint8Array(pcm), 44);
+  if (all.toBase64) return all.toBase64();
+  let s = '';
+  for (let i = 0; i < all.length; i += 32768) s += String.fromCharCode.apply(null, all.subarray(i, i + 32768));
+  return btoa(s);
+}
+// Frases que o Whisper costuma inventar quando só há ruído.
+const GHOST = /amara\.org|legendas? (pel|por)|legendado por|inscreva-se no canal|obrigad[oa] por assistir/i;
+async function whisper(pcm, env) {
+  const r = await env.AI.run(EARS, { audio: wavBase64(pcm), task: 'transcribe', language: 'pt', vad_filter: true, condition_on_previous_text: false });
+  const text = String(r?.text ?? '').trim();
+  return GHOST.test(text) ? '' : text;
 }
 
 async function eleven(env, path, init = {}) {
@@ -75,6 +132,11 @@ async function listen(request, env) {
   if (Number(request.headers.get('content-length')) > MAX_AUDIO) throw new Fail(413, 'jarvis_pedido', 'O áudio é longo demais.');
   const pcm = await request.arrayBuffer();
   if (pcm.byteLength < 3200 || pcm.byteLength > MAX_AUDIO) throw new Fail(400, 'jarvis_pedido', 'O áudio é curto ou longo demais.');
+  // Primeiro o gratuito, para guardar os créditos da ElevenLabs para a voz.
+  if (env.AI) try { return Response.json({ text: await whisper(pcm, env) }); } catch (e) {
+    const fail = aiFailure(e);
+    if (!env.ELEVENLABS_API_KEY) throw fail;
+  } else if (!env.ELEVENLABS_API_KEY) needAI(env);
   const form = new FormData();
   form.append('model_id', env.ELEVENLABS_STT_MODEL || 'scribe_v2');
   form.append('file', new Blob([pcm], { type: 'application/octet-stream' }), 'fala.pcm');
@@ -103,7 +165,8 @@ async function route(request, env) {
   if (env.LIMITE && !(await env.LIMITE.limit({ key: ip })).success) throw new Fail(429, 'jarvis_limite', 'Pedidos demais em um minuto. Espere um pouco.');
   await authorize(request, env);
   switch (op) {
-    case 'GET /status': return Response.json({ ia: !!env.ANTHROPIC_API_KEY, voz: !!env.ELEVENLABS_API_KEY });
+    case 'GET /status': return Response.json({ gratis: !!env.AI, claude: !!env.ANTHROPIC_API_KEY, ouvir: !!(env.AI || env.ELEVENLABS_API_KEY), voz: !!env.ELEVENLABS_API_KEY });
+    case 'POST /ia': return think(request, env);
     case 'POST /v1/messages': return chat(request, env, url);
     case 'POST /falar': return speak(request, env);
     case 'POST /ouvir': return listen(request, env);

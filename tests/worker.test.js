@@ -19,7 +19,7 @@ test('só entra com o código certo e pelo site certo', async (t) => {
   assert.equal((await ask('/outra')).status, 404);
   assert.equal(calls.length, 0);
   const ok = await ask('/status');
-  assert.deepEqual(await ok.json(), { ia: true, voz: true });
+  assert.deepEqual(await ok.json(), { gratis: false, claude: true, ouvir: true, voz: true });
   assert.equal(ok.headers.get('access-control-allow-origin'), SITE);
 });
 test('CORS antes do pedido', async () => {
@@ -58,4 +58,40 @@ test('falar e ouvir', async (t) => {
   const q = await say({ text: 'oi', voice: 'abcdefgh1234' });
   assert.equal(q.status, 424);
   assert.match((await q.json()).error.message, /créditos/);
+});
+
+test('IA gratuita: sem chave, com modelo reserva e aviso de cota', async () => {
+  const runs = [], env = { ALLOWED_ORIGIN: SITE, CODIGO_ACESSO: CODE };
+  const post = (AI, body = { messages: [{ role: 'user', content: 'oi' }], tools: [{ type: 'function' }], model: 'outro', max_tokens: 9e9 }) =>
+    ask('/ia', { method: 'POST', body: JSON.stringify(body), env: { ...env, AI: AI && { run: async (m, i) => { runs.push([m, i]); return AI(runs.length); } } } });
+  const r = await post((n) => { if (n === 1) throw new Error('5035: requires Workers Paid'); return new Response('data: [DONE]\n\n').body; });
+  assert.equal(await r.text(), 'data: [DONE]\n\n');
+  assert.equal(r.headers.get('content-type'), 'text/event-stream');
+  assert.deepEqual(runs.map(([m]) => m), ['@cf/meta/llama-4-scout-17b-16e-instruct', '@cf/mistralai/mistral-small-3.1-24b-instruct']);
+  assert.deepEqual([runs[0][1].max_tokens, runs[0][1].model, runs[0][1].tools.length], [1500, undefined, 1]);
+  runs.length = 0;
+  const q = await post(() => { throw new Error('3036: you have used up your daily free allocation of 10,000 neurons'); });
+  assert.equal(q.status, 429);
+  assert.equal(await type(q), 'jarvis_cota');
+  assert.equal(runs.length, 1);
+  assert.equal(await type(await post(null)), 'jarvis_config');
+  assert.equal((await post(() => '', {})).status, 400);
+  assert.equal((await ask('/ia', { method: 'POST', body: '{}', code: '', env })).status, 401);
+});
+test('ouvir de graça: envia WAV, descarta frase inventada, usa a ElevenLabs só de reserva', async (t) => {
+  const calls = mock(t, () => Response.json({ text: 'reserva' }));
+  let sent, reply = { text: ' bom dia ' };
+  const AI = { run: async (m, i) => { sent = [m, i]; if (reply instanceof Error) throw reply; return reply; } };
+  const hear = async (env) => { const r = await ask('/ouvir', { method: 'POST', body: new Uint8Array(32000), env }); return r.ok ? (await r.json()).text : type(r); };
+  const free = { ALLOWED_ORIGIN: SITE, CODIGO_ACESSO: CODE, AI };
+  assert.equal(await hear(free), 'bom dia');
+  const wav = Buffer.from(sent[1].audio, 'base64');
+  assert.deepEqual([wav.length, wav.toString('latin1', 0, 4), wav.readUInt32LE(24), wav.readUInt32LE(40)], [32044, 'RIFF', 16000, 32000]);
+  assert.deepEqual([sent[0], sent[1].language], ['@cf/openai/whisper-large-v3-turbo', 'pt']);
+  reply = { text: 'Legendas pela comunidade Amara.org' };
+  assert.equal(await hear(free), '');
+  reply = new Error('3036');
+  assert.equal(await hear(free), 'jarvis_cota');
+  assert.equal(calls.length, 0);
+  assert.equal(await hear({ ...ENV, AI }), 'reserva');
 });

@@ -3,8 +3,8 @@ export const uid = () =>
   globalThis.crypto?.randomUUID?.() ?? Date.now().toString(36) + Math.random().toString(36).slice(2);
 
 export const DEFAULT_SETTINGS = {
-  userName: '', city: '', model: 'claude-opus-5-6', effort: 'medium', webSearch: true,
-  serverUrl: '', accessCode: '', cloudVoice: false, voiceId: '',
+  userName: '', city: '', brain: 'gratis', effort: 'medium', webSearch: true,
+  serverUrl: '', accessCode: '', cloudEars: false, cloudVoice: false, voiceId: '',
   apiKey: '', // versões antigas guardavam a chave aqui; some ao conectar o servidor
   voice: '', rate: 1, speak: true, continuous: true,
 };
@@ -52,7 +52,7 @@ export async function deleteChat(id) {
 
 export function exportData() {
   // Acesso ao servidor nunca sai do aparelho no backup.
-  const { apiKey, serverUrl, accessCode, cloudVoice, ...settings } = state.settings;
+  const { apiKey, serverUrl, accessCode, cloudEars, cloudVoice, ...settings } = state.settings;
   return JSON.stringify({ app: 'jarvis', version: 1, ...state, settings }, null, 1);
 }
 
@@ -70,8 +70,8 @@ export function parseBackup(json) {
 }
 export async function importData(d) {
   // Nem entra por ele: um backup alterado poderia mandar o código a outro servidor.
-  const { apiKey, serverUrl, accessCode, cloudVoice } = state.settings;
-  const settings = { ...DEFAULT_SETTINGS, ...d.settings, apiKey, serverUrl, accessCode, cloudVoice };
+  const { apiKey, serverUrl, accessCode, cloudEars, cloudVoice } = state.settings;
+  const settings = { ...DEFAULT_SETTINGS, ...d.settings, apiKey, serverUrl, accessCode, cloudEars, cloudVoice };
   await tx('readwrite', (s) => {
     s.clear();
     s.put(settings, 'settings');

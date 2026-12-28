@@ -85,24 +85,26 @@
     <label>Sua cidade (para a previsão do tempo)<input name="city" maxlength="80"></label>
     <fieldset>
       <legend>Servidor seguro</legend>
-      <p class="hint">O servidor guarda as chaves da Anthropic e da ElevenLabs. Aqui você informa só o endereço dele e o seu código de acesso. O passo a passo está no <a href="https://github.com/Luz22-jarvis/Jarvis/blob/claude/sharp-volta-8khlmm/README.md#conversar-por-voz" target="_blank" rel="noopener noreferrer">guia</a>.</p>
+      <p class="hint">O servidor na Cloudflare responde com IA gratuita e guarda a chave da ElevenLabs, se você usar. Aqui você informa só o endereço dele e o seu código de acesso. O passo a passo está no <a href="https://github.com/Luz22-jarvis/Jarvis/blob/claude/sharp-volta-8khlmm/README.md#conversar-por-voz" target="_blank" rel="noopener noreferrer">guia</a>.</p>
       <label>Endereço do servidor<input name="serverUrl" inputmode="url" placeholder="https://jarvis.seu-nome.workers.dev" autocapitalize="off" autocorrect="off" spellcheck="false"></label>
       <label>Código de acesso<input name="accessCode" type="password" autocapitalize="off" autocorrect="off" spellcheck="false"></label>
       <div class="row"><button type="button" id="btn-code">Gerar código</button><button type="button" id="btn-connect">Conectar</button></div>
       <p id="server-result" class="hint" role="status"></p>
     </fieldset>
     <fieldset>
-      <legend>Inteligência</legend>
-      <label>Modelo<select name="model"></select></label>
+      <legend>Respostas</legend>
+      <label>Inteligência artificial<select name="brain"></select></label>
+      <div id="paid-options">
       <label>Profundidade do raciocínio<select name="effort">
         <option value="low">Rápido</option><option value="medium">Equilibrado</option><option value="high">Mais cuidadoso</option></select></label>
       <label class="check"><input type="checkbox" name="webSearch"> Permitir pesquisa na internet</label>
-      <p class="hint">Nome, cidade, modelo e pesquisa valem a partir da próxima conversa.</p>
+      </div>
+      <p class="hint">Nome, cidade e pesquisa valem a partir da próxima conversa.</p>
     </fieldset>
     <fieldset>
       <legend>Voz</legend>
-      <label>Voz da ElevenLabs<select name="voiceId"></select></label>
-      <label>Voz reserva, do aparelho<select name="voice"></select></label>
+      <label>Voz da ElevenLabs (opcional)<select name="voiceId"></select></label>
+      <label>Voz do aparelho<select name="voice"></select></label>
       <label>Velocidade<input type="range" name="rate" min="0.7" max="1.2" step="0.05"></label>
       <label class="check"><input type="checkbox" name="continuous"> Conversa contínua: voltar a ouvir depois de responder</label>
       <button type="button" id="btn-test-voice">Testar voz</button>

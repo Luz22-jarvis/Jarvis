@@ -2,7 +2,9 @@
 import { state } from './store.js';
 
 export const hasServer = (s = state.settings) => !!(s.serverUrl && s.accessCode);
-export const hasAI = (s = state.settings) => hasServer(s) || !!s.apiKey;
+export const hasAI = (s = state.settings) => hasServer(s) || (s.brain !== 'gratis' && !!s.apiKey);
+/** O servidor transcreve a fala? */
+export const hasCloudEars = (s = state.settings) => hasServer(s) && s.cloudEars;
 /** Voz da ElevenLabs disponível? */
 export const hasCloudVoice = (s = state.settings) => hasServer(s) && s.cloudVoice;
 
@@ -40,6 +42,9 @@ export async function cloudVoices(settings) {
   const score = (v) => (v.br ? 4 : 0) + (v.pt ? 2 : 0) + (v.gender === 'male' ? 1 : 0);
   return voices.sort((a, b) => score(b) - score(a) || a.name.localeCompare(b.name));
 }
+/** Pede uma resposta à IA gratuita; devolve o fluxo de eventos. */
+export const think = async (body, signal) =>
+  (await call('/ia', { method: 'POST', signal, timeout: 90000, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })).body;
 export const transcribe = async (pcm, signal) =>
   (await (await call('/ouvir', { method: 'POST', body: pcm, signal, headers: { 'content-type': 'application/octet-stream' } })).json()).text;
 export async function synthesize(text, { voice, speed, previous, signal, settings }) {

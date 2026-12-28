@@ -85,8 +85,9 @@ function fake(...replies) {
   } } } };
 }
 const text = (t, extra) => ({ type: 'text', text: t, ...extra });
-const chatWith = (q) => ({ ...newChatConfig(DEFAULT_SETTINGS, []), api: [{ role: 'user', content: userContent(q) }], view: [] });
-const run = (chat, client) => answer({ chat, client, settings: DEFAULT_SETTINGS, onText() {}, onStatus() {}, onTool() {} });
+const PAID = { ...DEFAULT_SETTINGS, brain: 'claude-opus-5-6' };
+const chatWith = (q) => ({ ...newChatConfig(PAID, []), api: [{ role: 'user', content: userContent(q) }], view: [] });
+const run = (chat, client) => answer({ chat, client, settings: PAID, onText() {}, onStatus() {}, onTool() {} });
 
 test('ciclo de ferramentas só acrescenta ao histórico', async () => {
   const think = { type: 'thinking', thinking: '', signature: 'x' };

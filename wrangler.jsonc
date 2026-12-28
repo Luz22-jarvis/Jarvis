@@ -6,6 +6,8 @@
   "compatibility_date": "2026-12-01",
   "workers_dev": true,
   "keep_vars": true,
+  // IA gratuita da Cloudflare (Workers AI). No plano gratuito ela para ao atingir a cota do dia, sem cobrar.
+  "ai": { "binding": "AI" },
   "vars": {
     // Só páginas deste endereço podem usar o servidor pelo navegador.
     "ALLOWED_ORIGIN": "https://luz22-jarvis.github.io"
