@@ -22,13 +22,17 @@ export function sentences(buf) {
 }
 
 const LETTER = /[\p{L}\p{N}]/u;
+/** Opção de voz para não usar a ElevenLabs mesmo com ela conectada. */
+export const DEVICE_VOICE = 'aparelho';
+/** O navegador ainda não liberou o som: falta um toque da pessoa. */
+class Blocked extends Error {}
 export class Speaker {
-  /** onChange: começou ou parou de falar. onError: a voz da ElevenLabs falhou e a do aparelho assumiu. */
-  constructor({ onChange, onError }) { Object.assign(this, { onChange, onError }); this.items = []; this.buf = ''; this.ctrl = new AbortController(); }
-  get speaking() { return this.items.length > 0; }
+  /** onChange: começou ou parou de falar. onError: a voz da ElevenLabs falhou e a do aparelho assumiu. onBlocked: falta um toque para liberar o som. */
+  constructor({ onChange, onError, onBlocked }) { Object.assign(this, { onChange, onError, onBlocked }); this.items = []; this.buf = ''; this.ctrl = new AbortController(); }
+  get speaking() { return this.items.length > 0 && !this.blocked; }
   /** Volume da fala, de 0 a 1, para a animação. */
   get level() {
-    if (!this.items.length) return 0;
+    if (!this.speaking) return 0;
     if (this.utterance) return 0.35 + 0.3 * Math.abs(Math.sin(performance.now() / 130)) * Math.abs(Math.sin(performance.now() / 410));
     if (!this.source) return 0;
     this.meter.getFloatTimeDomainData(this.samples);
@@ -36,14 +40,31 @@ export class Speaker {
     for (const x of this.samples) sum += x * x;
     return Math.min(1, Math.sqrt(sum / this.samples.length) * 4.5);
   }
-  /** O iPad só libera a fala depois de um toque; chame dentro de um. */
+  /**
+   * O iPad só libera a fala dentro de um toque, clique ou tecla; chame em todos eles.
+   * Só considera liberado quando o navegador confirma: um toque de rolagem, por exemplo, não vale.
+   */
   unlock() {
-    if (this.unlocked || !synth) return;
-    this.unlocked = true;
-    const u = new SpeechSynthesisUtterance(' ');
-    u.volume = 0;
+    if (this.unlocked || !synth || this.items.length) return;
+    if (this.primer) synth.cancel();
+    const u = (this.primer = new SpeechSynthesisUtterance('ok'));
+    u.lang = 'pt-BR'; u.volume = 0;
+    const done = (e) => {
+      if (e.type !== 'error' || e.error !== 'not-allowed') this.unlocked = true;
+      if (e.type !== 'start' && this.primer === u) this.primer = null;
+    };
+    u.onstart = u.onend = u.onerror = done;
     synth.speak(u);
   }
+  /** Retoma, dentro de um toque, a resposta que ficou esperando. Devolve true se havia uma. */
+  release() {
+    if (!this.blocked) return false;
+    this.blocked = false;
+    this.next();
+    this.onChange();
+    return true;
+  }
+  wait() { this.blocked = true; this.onChange(); this.onBlocked(); }
   push(delta) {
     this.buf += delta;
     const [ready, rest] = sentences(this.buf);
@@ -52,7 +73,7 @@ export class Speaker {
   }
   flush() { const s = plain(this.buf); this.buf = ''; if (LETTER.test(s)) this.say(s); }
   say(text, opts = state.settings) {
-    const cloud = hasCloudVoice(opts) && opts.voiceId;
+    const cloud = hasCloudVoice(opts) && opts.voiceId && opts.voiceId !== DEVICE_VOICE;
     if (!cloud && !synth) return;
     // Divide frases enormes; junta frases curtas que ainda não foram pedidas, para soar contínuo.
     for (const part of text.match(/.{1,600}(?:\s|$)|.{1,600}/gs) ?? []) {
@@ -84,12 +105,14 @@ export class Speaker {
       ok = true;
     } catch (e) {
       if (this.active !== it) return;
+      if (e instanceof Blocked) return this.wait();
       console.error(e);
       this.onError(e);
       for (const x of this.items) if (!x.audio) x.cloud = false; // não insiste no resto desta resposta
     }
-    if (!ok && this.active === it) await this.device(it);
+    if (!ok && this.active === it) ok = await this.device(it);
     if (this.active !== it) return;
+    if (ok === 'blocked') return this.wait();
     this.items.shift();
     this.next();
   }
@@ -97,7 +120,7 @@ export class Speaker {
     const ctx = audioContext();
     if (ctx.state !== 'running') await Promise.race([ctx.resume(), new Promise((r) => setTimeout(r, 1000))]);
     if (this.active !== it) return;
-    if (ctx.state !== 'running') throw new Error('Toque na tela para liberar o som.');
+    if (ctx.state !== 'running') throw new Blocked();
     if (!this.meter) { this.meter = ctx.createAnalyser(); this.meter.fftSize = 1024; this.samples = new Float32Array(1024); this.meter.connect(ctx.destination); }
     const src = (this.source = ctx.createBufferSource());
     src.buffer = audio;
@@ -110,8 +133,11 @@ export class Speaker {
     });
     if (this.source === src) this.source = null;
   }
+  /** Fala com a voz do aparelho. Devolve 'blocked' se o navegador não deixou começar. */
   device({ text, opts }) {
     if (!synth) return;
+    if (this.primer) { this.primer = null; synth.cancel(); }
+    synth.resume(); // o iPad pode deixar a fala pausada ao voltar de outro app
     const u = (this.utterance = new SpeechSynthesisUtterance(text));
     const list = voices(), v = list.find((x) => x.voiceURI === opts.voice) ?? list[0];
     if (v) u.voice = v;
@@ -119,13 +145,18 @@ export class Speaker {
     u.rate = Number(opts.rate) || 1;
     return new Promise((done) => {
       this.finish = done;
-      u.onend = u.onerror = done;
+      let started = false;
+      u.onstart = () => { started = this.unlocked = true; };
+      u.onend = done;
+      u.onerror = (e) => { if (e.error === 'not-allowed') this.unlocked = false; done(e.error === 'not-allowed' ? 'blocked' : null); };
+      // O Safari antigo ignora o pedido em silêncio quando falta o toque.
+      setTimeout(() => { if (!started && this.utterance === u) { this.unlocked = false; synth.cancel(); done('blocked'); } }, 4000);
       setTimeout(done, 5000 + text.length * 160);
       synth.speak(u);
     }).finally(() => { if (this.utterance === u) this.utterance = null; });
   }
   stop() {
-    this.buf = ''; this.items = []; this.active = null;
+    this.buf = ''; this.items = []; this.active = null; this.blocked = false; this.primer = null;
     this.ctrl.abort(); this.ctrl = new AbortController();
     try { this.source?.stop(); } catch { /* já tinha terminado */ }
     this.source = null;

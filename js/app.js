@@ -5,7 +5,7 @@ import { reactor } from './reactor.js';
 import { canCapture, Mic } from './mic.js';
 import { cloudVoices, hasAI, hasCloudEars, hasServer, newCode, normalizeUrl, status, transcribe } from './server.js';
 import { deleteChat, exportData, importData, load, parseBackup, save, saveChat, state, uid } from './store.js';
-import { audioMode, canListen, chime, Listener, Speaker, unlockAudio, voices } from './voice.js';
+import { audioMode, canListen, chime, DEVICE_VOICE, Listener, Speaker, unlockAudio, voices } from './voice.js';
 
 const $ = (id) => document.getElementById(id);
 const body = document.body;
@@ -19,6 +19,7 @@ let step = '';
 const mode = () => (transcribing || running && !speaker.speaking ? 'thinking' : speaker.speaking ? 'speaking'
   : listener.active || mic.talking ? 'listening' : live ? 'ready' : 'idle');
 const CAPTION = { ready: 'Estou ouvindo. Pode falar.', listening: 'Ouvindo você', speaking: 'Toque no núcleo para interromper', idle: '' };
+const TAP = 'Toque na tela para ouvir a resposta';
 function refresh() {
   const m = mode();
   body.classList.toggle('busy', !!running);
@@ -30,7 +31,7 @@ function refresh() {
   $('btn-mic').setAttribute('aria-label', live ? 'Desativar microfone' : 'Ativar microfone');
   $('btn-live').querySelector('span').textContent = live ? 'Desativar microfone' : 'Ativar microfone';
   const doing = transcribing ? 'Entendendo' : step || 'Pensando';
-  $('caption').textContent = m === 'thinking' ? doing : CAPTION[m];
+  $('caption').textContent = m === 'thinking' ? doing : speaker.blocked ? TAP : CAPTION[m];
   $('status').textContent = { idle: 'Pronto', ready: 'Ouvindo', listening: 'Ouvindo', thinking: doing, speaking: 'Falando' }[m];
 }
 let toastTimer;
@@ -51,6 +52,7 @@ let wakeLock = null;
 const speaker = new Speaker({
   onChange: () => { if (speaker.speaking) hush(); else hear(); refresh(); },
   onError: (e) => toast(`${e.message} Usando a voz do aparelho.`),
+  onBlocked: () => toast(`${TAP}.`),
 });
 /** Com o servidor: gravação própria e transcrição da ElevenLabs. */
 const mic = new Mic({
@@ -131,7 +133,13 @@ function stopLive(message) {
   refresh();
 }
 const toggleLive = () => (live ? stopLive() : startLive());
-document.addEventListener('pointerdown', () => { unlockAudio(); if (state.settings.speak) speaker.unlock(); });
+// O Safari só libera o som nestes eventos; no início do toque (pointerdown) ele ignora o pedido.
+let released = -1e9;
+for (const type of ['touchend', 'click', 'keydown']) document.addEventListener(type, () => {
+  unlockAudio();
+  if (speaker.release()) released = performance.now();
+  else if (state.settings.speak) speaker.unlock();
+}, { capture: true, passive: true });
 // O iPad corta o microfone de apps em segundo plano; melhor desligar de forma clara.
 document.addEventListener('visibilitychange', () => { if (document.hidden && live) stopLive(); });
 
@@ -215,6 +223,7 @@ async function send(said) {
   let frame = 0;
   const paintSoon = () => { frame ||= requestAnimationFrame(() => { frame = 0; paint(); }); };
   const speak = () => state.settings.speak;
+  let streamed = false; // algumas respostas curtas, como "Feito.", chegam prontas
 
   try {
     if (!hasAI() || !navigator.onLine) {
@@ -230,14 +239,14 @@ async function send(said) {
       c.api.push(userMessage(c, text, pic, spoken));
       const res = await answer({
         chat: c, settings, spoken, signal: ctrl.signal,
-        onText: (delta, full) => { reply.text = full; paintSoon(); if (speak()) speaker.push(delta); },
+        onText: (delta, full) => { streamed = true; reply.text = full; paintSoon(); if (speak()) speaker.push(delta); },
         onStatus: (s) => { step = s; refresh(); },
         onTool: (r) => { if (r.did) reply.did.push(r.did); if (r.link) reply.links.push(r.link); paintSoon(); showPanel(); },
         onStep: () => saveChat(c),
       });
       reply.text = res.text;
       reply.sources = res.sources;
-      if (speak()) speaker.flush();
+      if (speak()) { if (!streamed) speaker.push(res.text); speaker.flush(); }
     }
   } catch (e) {
     speaker.stop();
@@ -381,7 +390,10 @@ const form = $('settings-form');
 function fillVoices() {
   const list = voices();
   form.voice.innerHTML = '<option value="">Automática</option>' + list.map((v) => `<option value="${esc(v.voiceURI)}">${esc(v.name)} (${esc(v.lang)})</option>`).join('');
-  form.voice.value = list.some((v) => v.voiceURI === state.settings.voice) ? state.settings.voice : '';
+  const { voice } = state.settings;
+  // O iPad às vezes demora a listar as vozes: não perde a escolha por isso.
+  if (voice && !list.some((v) => v.voiceURI === voice)) form.voice.add(new Option('Voz já escolhida', voice));
+  form.voice.value = voice;
 }
 function openSettings() {
   form.brain.innerHTML = MODELS.map((m) => `<option value="${m.id}">${esc(m.label)}</option>`).join('');
@@ -408,11 +420,14 @@ function fillCloudVoices(list) {
   const had = form.voiceId.value || voiceId;
   form.voiceId.innerHTML = list.length
     ? list.map((v) => `<option value="${esc(v.id)}">${esc(v.name)}${v.br ? ' (brasileira)' : v.pt ? ' (português)' : ''}</option>`).join('')
-    : `<option value="${esc(voiceId)}">${voiceId ? 'Voz já escolhida' : 'Nenhuma: usar a voz do aparelho'}</option>`;
-  if (list.some((v) => v.id === had)) form.voiceId.value = had;
+    : voiceId && voiceId !== DEVICE_VOICE ? `<option value="${esc(voiceId)}">Voz já escolhida</option>` : '';
+  form.voiceId.add(new Option('Nenhuma: usar a voz do aparelho', list.length || voiceId ? DEVICE_VOICE : ''));
+  if ([...form.voiceId.options].some((o) => o.value === had)) form.voiceId.value = had;
 }
 /** Testa o servidor com o que está no formulário. Devolve false se os dados não servirem. */
-async function connect() {
+let connecting = null;
+const connect = () => (connecting = tryConnect().finally(() => { connecting = null; }));
+async function tryConnect() {
   const out = $('server-result');
   let draft;
   try {
@@ -453,6 +468,7 @@ form.onsubmit = async (e) => {
   e.preventDefault();
   if (form.serverUrl.value.trim()) try { form.serverUrl.value = normalizeUrl(form.serverUrl.value); } catch (err) { $('server-result').textContent = err.message; form.serverUrl.focus(); return; }
   const url = form.serverUrl.value, code = form.accessCode.value.trim();
+  if (connecting) await connecting; // salvar no meio do teste não pode perder a voz
   if (url && code && (cloud.url !== url || cloud.code !== code)) await connect();
   if (!$('settings').open) return; // cancelado durante o teste
   for (const el of form.elements) if (el.name) state.settings[el.name] = el.type === 'checkbox' ? el.checked : el.type === 'range' ? Number(el.value) : el.value.trim();
@@ -464,6 +480,8 @@ form.onsubmit = async (e) => {
   if (url && code && cloud.problem) toast(cloud.problem);
   if (live) stopLive();
   guard(save('settings'));
+  if (!state.settings.speak) speaker.stop();
+  syncSpeak();
   $('settings').close();
   showHero();
 };
@@ -506,8 +524,8 @@ $('form').onsubmit = (e) => { e.preventDefault(); if (running) { running.abort()
 $('input').oninput = grow;
 $('input').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } };
 $('btn-mic').onclick = $('btn-live').onclick = toggleLive;
-$('core').onclick = () => { if (speaker.speaking) { running?.abort(); speaker.stop(); } else if (!running) toggleLive(); };
-$('btn-voice').onclick = () => { state.settings.speak = !state.settings.speak; if (!state.settings.speak) speaker.stop(); guard(save('settings')); syncSpeak(); };
+$('core').onclick = () => { if (performance.now() - released < 500) return; if (speaker.speaking) { running?.abort(); speaker.stop(); } else if (!running) toggleLive(); };
+$('btn-voice').onclick = () => { state.settings.speak = !state.settings.speak; if (state.settings.speak) speaker.unlock(); else speaker.stop(); guard(save('settings')); syncSpeak(); toast(state.settings.speak ? 'Respostas faladas ativadas.' : 'Respostas faladas desativadas.'); };
 $('btn-new').onclick = () => { openChat(null); };
 $('btn-settings').onclick = openSettings;
 $('btn-panel').onclick = () => openPanel(!body.classList.contains('panel-open'));

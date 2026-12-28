@@ -60,6 +60,8 @@ Não divulgue o código: quem o tiver usa a sua cota.
 2. Toque em **Testar voz** e em **Salvar**.
 3. Toque em **Ativar microfone** e permita o acesso. Ao perceber a pausa, o JARVIS responde e volta a ouvir.
 
+O JARVIS fala todas as respostas, digitadas ou por voz. Para ativar ou desativar, use o alto-falante no topo da tela ou a opção **Falar todas as respostas** nas configurações.
+
 Toque no núcleo para interromper uma resposta. Para desligar, toque em **Desativar microfone** ou diga "encerrar conversa".
 
 ### Quanto dá para usar de graça
@@ -93,6 +95,8 @@ Quem tiver créditos na [Anthropic](https://platform.claude.com) pode cadastrar 
 | "O servidor ainda não tem a IA gratuita" | Abra o endereço do servidor no Safari. Se a mensagem não terminar em "IA gratuita: ligada.", publique de novo a branch `main` na Cloudflare |
 | "A cota gratuita de hoje acabou" | Espere a renovação, às 21h de Brasília |
 | "Esta voz exige um plano pago" | Escolha outra voz nas configurações |
+| "Toque na tela para ouvir a resposta" | O Safari só libera o som depois de um toque. Toque em qualquer lugar e a resposta começa |
+| O JARVIS não fala | Confira se o alto-falante no topo está ligado, aumente o volume do iPad e toque em **Testar voz** |
 | Microfone bloqueado | Nos Ajustes do iPad, em Safari → Microfone, escolha Permitir ou Perguntar |
 | Ele não percebe quando você termina | Diminua o barulho por perto ou use fones |
 
