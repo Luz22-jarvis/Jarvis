@@ -1,4 +1,6 @@
-// Dados guardados no próprio aparelho (IndexedDB). Nada vai para um servidor nosso.
+// Dados guardados no próprio aparelho (IndexedDB). A memória e as conversas também vão ao servidor da pessoa, por sync.js.
+import { redact } from './secrets.js';
+
 export const uid = () =>
   globalThis.crypto?.randomUUID?.() ?? Date.now().toString(36) + Math.random().toString(36).slice(2);
 
@@ -10,6 +12,7 @@ export const DEFAULT_SETTINGS = {
   paidAI: false, // o servidor informou que tem uma chave de IA paga
   apiKey: '', // versões antigas guardavam a chave aqui; some ao conectar o servidor
   continuous: true,
+  cloudSync: true, // memória e conversas iguais em todos os aparelhos com o mesmo servidor
   wake: false, // escuta contínua, à espera de "JARVIS"
 };
 /** Sem chave de IA paga no servidor, vale sempre a gratuita (Workers AI), mesmo que outra esteja gravada. */
@@ -23,6 +26,20 @@ export const withDefaults = (saved) => freeUnlessPaid({ ...DEFAULT_SETTINGS, ...
 const LISTS = ['tasks', 'notes', 'memories', 'timers'];
 
 export const state = { settings: { ...DEFAULT_SETTINGS }, tasks: [], notes: [], memories: [], timers: [], chats: [] };
+
+/** O que falta enviar. "dirty": "tipo:id" → quando mudou. Só começa a contar depois da primeira conexão. */
+export let sync = { server: '', cursor: 0, dirty: {} };
+export const setSync = (s) => { sync = s; return tx('readwrite', (st) => st.put(sync, 'sync')); };
+let onTouch = () => {};
+export const whenTouched = (fn) => { onTouch = fn; };
+/** Marca itens alterados ou apagados para a próxima sincronização. */
+export async function touch(tipo, ...ids) {
+  if (sync.server) {
+    for (const id of ids) sync.dirty[`${tipo}:${id}`] = Math.max(Date.now(), (sync.dirty[`${tipo}:${id}`] ?? 0) + 1);
+    await setSync(sync);
+  }
+  onTouch();
+}
 
 let dbPromise;
 function db() {
@@ -50,6 +67,7 @@ export async function load() {
   let old = false;
   keys.forEach((k, i) => {
     if (k === 'settings') { state.settings = withDefaults(values[i]); if (values[i].profile !== state.settings.profile || values[i].brain !== state.settings.brain) old = true; }
+    else if (k === 'sync') sync = values[i];
     else if (LISTS.includes(k)) state[k] = values[i];
     else if (k.startsWith('chat:')) state.chats.push(values[i]);
   });
@@ -58,11 +76,27 @@ export async function load() {
 }
 
 export const save = (key) => tx('readwrite', (s) => s.put(state[key], key));
-export const saveChat = (c) => tx('readwrite', (s) => s.put(c, 'chat:' + c.id));
+const own = () => [state.settings.accessCode, state.settings.apiKey];
+const clean = (v, k) => (typeof v === 'string' ? (/^(id|tool_call_id|tool_use_id|signature|data|image|url|model|system)$/.test(k) || v.startsWith('data:') ? v : redact(v, own()))
+  : Array.isArray(v) ? v.map((x) => clean(x)) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([n, x]) => [n, clean(x, n)])) : v);
+/** Cópia da conversa sem senhas nem chaves. O histórico da IA paga não pode mudar, então é refeito a partir do texto. */
+export function cleanChat(c) {
+  const view = clean(c.view), hid = JSON.stringify(view) !== JSON.stringify(c.view);
+  if (!hid) return c;
+  return { ...c, title: redact(c.title, own()), view, ...(c.model === 'gratis' ? { api: clean(c.api) } : { api: [], stale: true }) };
+}
+export const saveChat = (c) => tx('readwrite', (s) => s.put(cleanChat(c), 'chat:' + c.id));
 export async function deleteChat(id) {
   state.chats = state.chats.filter((c) => c.id !== id);
   await tx('readwrite', (s) => s.delete('chat:' + id));
 }
+/** Grava de uma vez o que chegou de outro aparelho. */
+export const saveRemote = (chats, goneChats) => tx('readwrite', (s) => {
+  s.put(state.memories, 'memories');
+  for (const c of chats) s.put(c, 'chat:' + c.id);
+  for (const id of goneChats) s.delete('chat:' + id);
+  s.put(sync, 'sync');
+});
 
 export function exportData() {
   // Acesso ao servidor nunca sai do aparelho no backup.
@@ -86,9 +120,17 @@ export async function importData(d) {
   // Nem entra por ele: um backup alterado poderia mandar o código a outro servidor.
   const { apiKey, serverUrl, accessCode, cloudEars, cloudVoice, paidAI } = state.settings;
   const settings = freeUnlessPaid({ ...DEFAULT_SETTINGS, ...d.settings, apiKey, serverUrl, accessCode, cloudEars, cloudVoice, paidAI });
+  // Entra como novidade: senão, algo apagado antes na nuvem sumiria logo depois de restaurado.
+  if (sync.server) {
+    const now = Date.now();
+    for (const m of d.memories) sync.dirty[`memorias:${m.id}`] = now;
+    for (const c of d.chats) sync.dirty[`conversas:${c.id}`] = now;
+    sync.cursor = 0;
+  }
   await tx('readwrite', (s) => {
     s.clear();
     s.put(settings, 'settings');
+    s.put(sync, 'sync');
     for (const k of LISTS) s.put(d[k], k);
     for (const c of d.chats) s.put(c, 'chat:' + c.id);
   });

@@ -19,7 +19,7 @@ test('só entra com o código certo e pelo site certo', async (t) => {
   assert.equal((await ask('/outra')).status, 404);
   assert.equal(calls.length, 0);
   const ok = await ask('/status');
-  assert.deepEqual(await ok.json(), { gratis: false, claude: true, ouvir: true, voz: true });
+  assert.deepEqual(await ok.json(), { gratis: false, claude: true, ouvir: true, voz: true, memoria: false });
   assert.equal(ok.headers.get('access-control-allow-origin'), SITE);
 });
 test('CORS antes do pedido', async () => {
@@ -97,9 +97,10 @@ test('ouvir de graça: envia WAV, descarta frase inventada, usa a ElevenLabs só
 });
 test('informa se a IA gratuita está disponível', async () => {
   const free = { ALLOWED_ORIGIN: SITE, CODIGO_ACESSO: CODE, AI: { run() {} } };
-  assert.deepEqual(await (await ask('/status', { env: free })).json(), { gratis: true, claude: false, ouvir: true, voz: false });
+  assert.deepEqual(await (await ask('/status', { env: free })).json(), { gratis: true, claude: false, ouvir: true, voz: false, memoria: false });
   const home = async (env) => (await ask('/', { env, code: '', origin: '' })).text();
-  assert.equal(await home(free), 'Servidor do JARVIS no ar. IA gratuita: ligada.');
+  assert.equal(await home(free), 'Servidor do JARVIS no ar. IA gratuita: ligada. Memória na nuvem: sem o binding DB.');
+  assert.match(await home({ ...free, DB: {} }), /Memória na nuvem: ligada/);
   assert.match(await home(ENV), /sem o binding AI/);
 });
 

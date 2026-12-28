@@ -43,7 +43,9 @@
       <input id="add-input" aria-label="Novo item" maxlength="2000">
       <button aria-label="Adicionar">Adicionar</button>
     </form>
+    <input id="find" type="search" aria-label="Procurar" placeholder="Procurar" maxlength="80" hidden>
     <ul id="list"></ul>
+    <button id="sync" type="button" hidden></button>
   </aside>
   <div id="scrim" hidden></div>
 
@@ -123,6 +125,8 @@
     </fieldset>
     <fieldset>
       <legend>Seus dados</legend>
+      <label class="check"><input type="checkbox" name="cloudSync"> Sincronizar memória e conversas entre meus aparelhos</label>
+      <p class="hint">Usa o banco D1 do seu servidor, protegido pelo código de acesso. Fotos, tarefas e notas ficam só neste aparelho.</p>
       <div class="row"><button type="button" id="btn-export">Salvar backup</button><button type="button" id="btn-import">Restaurar backup</button></div>
       <input id="import-file" type="file" accept="application/json,.json" hidden>
       <p class="hint">O backup não inclui o endereço do servidor nem o código de acesso.</p>

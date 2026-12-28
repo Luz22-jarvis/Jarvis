@@ -17,7 +17,7 @@ export function normalizeUrl(raw) {
   return u.origin;
 }
 
-export class ServerError extends Error { constructor(m, status) { super(m); this.status = status; } }
+export class ServerError extends Error { constructor(m, status, type) { super(m); this.status = status; this.type = type; } }
 
 async function call(path, { settings = state.settings, timeout = 20000, signal, ...init } = {}) {
   let r;
@@ -32,7 +32,7 @@ async function call(path, { settings = state.settings, timeout = 20000, signal, 
   }
   if (r.ok) return r;
   const body = await r.json().catch(() => null);
-  throw new ServerError(body?.error?.message ?? 'O servidor não respondeu como esperado.', r.status);
+  throw new ServerError(body?.error?.message ?? 'O servidor não respondeu como esperado.', r.status, body?.error?.type);
 }
 
 export const status = async (settings) => (await call('/status', { settings })).json();
@@ -42,6 +42,9 @@ export async function cloudVoices(settings) {
   const score = (v) => (v.br ? 4 : 0) + (v.pt ? 2 : 0) + (v.gender === 'male' ? 1 : 0);
   return voices.sort((a, b) => score(b) - score(a) || a.name.localeCompare(b.name));
 }
+/** Troca novidades da memória com o banco do servidor. */
+export const exchange = async (body) =>
+  (await call('/memoria', { method: 'POST', timeout: 30000, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })).json();
 /** Pede uma resposta à IA gratuita; devolve o fluxo de eventos. */
 export const think = async (body, signal) =>
   (await call('/ia', { method: 'POST', signal, timeout: 90000, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })).body;

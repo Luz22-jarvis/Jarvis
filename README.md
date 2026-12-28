@@ -6,7 +6,8 @@ Assistente pessoal em português que roda direto no navegador do iPad, do celula
 
 - Conversa por voz de forma contínua, com a voz do aparelho ou da ElevenLabs, ou por texto
 - Cuida de tarefas, notas e timers
-- Guarda na memória o que você pedir para lembrar
+- Guarda na memória o que você autorizar e usa isso nas conversas
+- Mantém memória e conversas iguais no iPad e no iPhone
 - Pesquisa na internet e mostra as fontes (só com a IA paga, opcional)
 - Analisa fotos
 - Mostra a previsão do tempo e faz contas
@@ -43,7 +44,7 @@ Se você for menor que a idade indicada, não crie a conta. Peça a um responsá
 1. Entre em [dash.cloudflare.com](https://dash.cloudflare.com) e fique no plano **Free**. Não assine o Workers Paid.
 2. Abra **Workers & Pages → Create → Import a repository**, conecte o GitHub e escolha o repositório **Jarvis**.
 3. Deixe o nome do projeto como `jarvis`, não mude os outros campos e toque em **Save and Deploy**. A Cloudflare publica a branch `main`.
-4. Copie o endereço do servidor, parecido com `https://jarvis.seu-nome.workers.dev`. Aberto no Safari, ele mostra "Servidor do JARVIS no ar. IA gratuita: ligada."
+4. Copie o endereço do servidor, parecido com `https://jarvis.seu-nome.workers.dev`. Aberto no Safari, ele mostra "Servidor do JARVIS no ar. IA gratuita: ligada.", seguido da situação da memória na nuvem.
 
 A ligação com a IA gratuita já está em `wrangler.jsonc`. Não há chave de IA para criar.
 
@@ -75,6 +76,35 @@ Toque no núcleo para interromper uma resposta. Para desligar, toque em **Desati
 - **Falar agora** dispensa o nome. "JARVIS, desative a escuta" desliga tudo.
 - Ao sair do app ou bloquear a tela, o microfone desliga. Ao voltar, ele religa sozinho se o Safari permitir, ou depois de um toque na tela.
 - Para o Safari não perguntar toda vez, abra o menu da página na barra de endereço, **Ajustes do Site → Microfone → Permitir**.
+
+### Memória
+
+| Diga | O que acontece |
+|---|---|
+| "JARVIS, lembre-se disso" | Guarda a sua última frase ou, se foi uma pergunta, a resposta. Sem nada antes, ele pergunta o que lembrar |
+| "JARVIS, lembre-se de que sou alérgico a camarão" | Guarda direto |
+| "JARVIS, o que você lembra sobre mim?" | Lê o que está guardado |
+| "JARVIS, esqueça essa informação" | Apaga a memória de que vocês acabaram de falar; na dúvida, pergunta qual |
+| "JARVIS, esqueça que moro em Recife" | Procura e apaga |
+| "JARVIS, esqueça tudo sobre mim" | Pede confirmação e apaga todas |
+
+Se você contar algo útil sem pedir para guardar, a IA só pode sugerir: nada é salvo sem você tocar em **Guardar** ou responder que sim. Na aba **Memória** dá para adicionar, procurar, editar e apagar.
+
+Senhas, chaves e números de cartão são recusados na memória e trocados por "[dado sigiloso removido]" no histórico, no aparelho e no servidor. O filtro reconhece os formatos comuns, mas não é infalível: não dite senhas ao JARVIS.
+
+Esquecer também tira o mesmo texto das conversas salvas. Se o assunto foi dito com outras palavras, apague a conversa na aba **Conversas**.
+
+### Memória em todos os aparelhos
+
+1. Na Cloudflare, abra **Storage & databases → D1 SQL database → Create database**. Dê o nome `jarvis-memoria` e crie. Não é preciso criar tabelas.
+2. Na página do banco, copie o **Database ID**.
+3. Em `wrangler.jsonc`, cole o ID na linha `d1_databases` e tire as duas barras do começo dela. Não adicione a ligação só pelo painel: a próxima publicação a removeria.
+4. Publique a branch `main` e abra o endereço do servidor. Deve aparecer "Memória na nuvem: ligada".
+5. No outro aparelho, abra o site e preencha nas configurações o mesmo endereço do servidor e o mesmo código de acesso.
+
+O que você já tinha guardado é enviado na primeira conexão. Com o app aberto, as novidades chegam em até um minuto. Se dois aparelhos mudarem a mesma coisa, vale a mudança mais recente. Fotos, tarefas, notas e ajustes de voz não são sincronizados.
+
+O plano Free do D1 dá 500 MB por banco, 5 milhões de linhas lidas e 100 mil gravadas por dia. Ao passar do limite, a sincronização espera a renovação e nada é cobrado.
 
 ### Ajustar a voz
 
@@ -110,7 +140,7 @@ Quem tiver créditos na [Anthropic](https://platform.claude.com) pode cadastrar 
 |---|---|
 | "O código de acesso não confere" | Gere outro código e atualize `CODIGO_ACESSO` |
 | "Não consegui falar com o servidor" | Confira o endereço e se `ALLOWED_ORIGIN`, em `wrangler.jsonc`, é o endereço do seu site |
-| "O servidor ainda não tem a IA gratuita" | Abra o endereço do servidor no Safari. Se a mensagem não terminar em "IA gratuita: ligada.", publique de novo a branch `main` na Cloudflare |
+| "O servidor ainda não tem a IA gratuita" | Abra o endereço do servidor no Safari. Se a mensagem não disser "IA gratuita: ligada", publique de novo a branch `main` na Cloudflare |
 | "A cota gratuita de hoje acabou" | Espere a renovação, às 21h de Brasília |
 | "Esta voz exige um plano pago" | Escolha outra voz nas configurações |
 | "Toque na tela para ouvir a resposta" | O Safari só libera o som depois de um toque. Toque em qualquer lugar e a resposta começa |
@@ -122,12 +152,12 @@ Quem tiver créditos na [Anthropic](https://platform.claude.com) pode cadastrar 
 
 ## Privacidade
 
-- Tarefas, notas, memórias, conversas e o código de acesso ficam guardados só no aparelho, sem criptografia adicional. Não use o JARVIS em aparelhos compartilhados.
-- As mensagens, as fotos e as memórias são enviadas à Cloudflare para gerar as respostas, ou à Anthropic, se você escolher a IA paga.
+- Tarefas, notas e o código de acesso ficam guardados só no aparelho, sem criptografia adicional. Memórias e conversas ficam no aparelho e, se você ligar o banco D1, também na sua conta da Cloudflare. Quem tem acesso a essa conta ou o código de acesso consegue lê-las. Para não enviá-las, desligue **Sincronizar memória e conversas** nas configurações. Não use o JARVIS em aparelhos compartilhados.
+- As mensagens, as fotos e as memórias ligadas ao assunto são enviadas à Cloudflare para gerar as respostas, ou à Anthropic, se você escolher a IA paga.
 - O nome da cidade é enviado ao [Open-Meteo](https://open-meteo.com) para a previsão do tempo.
 - Com a **Escuta contínua** ligada, o que for dito perto do iPad é enviado à Cloudflare para procurar a palavra "JARVIS", inclusive a fala de outras pessoas. O que não tem o nome é descartado: não vai para a IA nem para o histórico. Avise quem estiver por perto e desligue quando não estiver usando.
 - Com o microfone ativado, cada fala detectada é enviada à Cloudflare para virar texto. Se você configurar a ElevenLabs, ela recebe o texto das respostas para virar voz e, quando a transcrição gratuita falha, também a fala. Sem o servidor, a fala usa o reconhecimento do navegador, que pode usar os servidores da Apple ou do Google.
-- O código do servidor não guarda conversas nem áudio.
+- O servidor não guarda áudio nem fotos. Conversas e memórias só são guardadas no banco D1, se ele estiver ligado.
 - Outras páginas publicadas no mesmo endereço `SEU-USUARIO.github.io` conseguem ler estes dados. Não publique ali código em que você não confia.
 
 ## Limites do iPad
@@ -150,10 +180,13 @@ Quem tiver créditos na [Anthropic](https://platform.claude.com) pode cadastrar 
 | `js/free.js` | Conversa com a IA gratuita |
 | `js/tools.js` | Ações que a IA pode executar |
 | `js/local.js` | Comandos que funcionam sem IA |
-| `worker/index.js`, `wrangler.jsonc` | IA gratuita, transcrição e proteção das chaves |
+| `worker/index.js`, `wrangler.jsonc` | IA gratuita, transcrição, banco de memória e proteção das chaves |
 | `js/server.js` | Comunicação do app com o servidor |
 | `js/mic.js`, `js/mic-worklet.js` | Microfone e detecção de fala |
 | `js/wake.js` | Palavra de ativação |
+| `js/memory.js` | Memória: comandos, busca e autorização |
+| `js/sync.js` | Sincronização entre aparelhos |
+| `js/secrets.js` | Filtro de senhas e chaves, usado no app e no servidor |
 | `js/voice.js` | Fala, escolha da voz e som |
 | `js/sounds.js` | Efeitos sonoros |
 | `js/store.js` | Dados no aparelho e backup |

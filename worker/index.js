@@ -1,6 +1,9 @@
 // Servidor do JARVIS: responde com a IA gratuita da Cloudflare e guarda as chaves dos outros serviços.
 // Segredo obrigatório: CODIGO_ACESSO (a senha que o app envia).
+// Opcional: ligação DB com um banco D1 (memória e conversas em todos os aparelhos).
 // Opcionais: ELEVENLABS_API_KEY (voz) e ANTHROPIC_API_KEY (IA paga).
+import { hasSecret, redact } from '../js/secrets.js';
+
 const ELEVEN = 'https://api.elevenlabs.io';
 const MAX_AUDIO = 2_000_000; // cerca de 60 s de voz
 const MAX_TEXT = 1000;
@@ -158,15 +161,89 @@ async function voices(env) {
   })) });
 }
 
+// ---------- memória permanente (D1) ----------
+const TABLES = [
+  `CREATE TABLE IF NOT EXISTS itens (
+    tipo TEXT NOT NULL, id TEXT NOT NULL, dados TEXT, atualizado INTEGER NOT NULL, versao INTEGER NOT NULL,
+    PRIMARY KEY (tipo, id)) WITHOUT ROWID`,
+  'CREATE INDEX IF NOT EXISTS itens_versao ON itens (versao)',
+];
+const MAX_SYNC = 1_900_000, PAGE = 60, PAGE_BYTES = 4_000_000;
+
+function dbFailure(e) {
+  console.error('D1', e?.message);
+  if (/daily|quota|exceeded.*(?:limit|free)|limit.*exceeded/i.test(e?.message)) return new Fail(429, 'jarvis_cota', 'A cota gratuita de hoje do banco de memória acabou. Volta às 21h de Brasília; até lá, tudo fica guardado no aparelho.');
+  return new Fail(424, 'jarvis_memoria', 'O banco de memória não respondeu agora. Nada foi perdido: vou tentar de novo.');
+}
+/** Confere e limpa um item. Devolve null se ele não puder ser guardado. */
+function vet(c, env, now) {
+  if (!['memorias', 'conversas'].includes(c?.tipo) || !/^[\w-]{1,64}$/.test(c.id ?? '') || !Number.isFinite(c.atualizado)) return null;
+  const item = { tipo: c.tipo, id: c.id, atualizado: Math.max(1, Math.min(Math.floor(c.atualizado), now + 60000)), dados: null };
+  if (c.dados === null) return item; // apagado
+  const own = [env.CODIGO_ACESSO, env.ELEVENLABS_API_KEY, env.ANTHROPIC_API_KEY];
+  if (typeof c.dados !== 'object') return null;
+  if (c.tipo === 'memorias') {
+    const { text, kind, created } = c.dados;
+    if (typeof text !== 'string' || !text.trim() || text.length > 2000 || hasSecret(text, own)) return null;
+    item.dados = JSON.stringify({ text, kind: String(kind ?? 'pessoal').slice(0, 20), created: Number(created) || now });
+  } else {
+    if (typeof c.dados.title !== 'string' || !Array.isArray(c.dados.view)) return null;
+    // O histórico entra sem os segredos, mesmo que o app esteja desatualizado.
+    item.dados = JSON.stringify(c.dados, (k, v) => (typeof v === 'string' && k !== 'url' ? redact(v, own) : v));
+  }
+  return item;
+}
+/** Recebe o que mudou num aparelho e devolve o que mudou nos outros desde a última vez. Vence a mudança mais recente. */
+async function memory(request, env) {
+  if (!env.DB) throw new Fail(424, 'jarvis_banco', 'O servidor ainda não tem o banco de memória.');
+  const raw = await request.text();
+  if (new TextEncoder().encode(raw).length > MAX_SYNC) throw new Fail(413, 'jarvis_pedido', 'A sincronização ficou grande demais.');
+  let b;
+  try { b = JSON.parse(raw); } catch { b = null; }
+  if (!Array.isArray(b?.mudancas) || b.mudancas.length > 100 || !Number.isInteger(b.desde) || b.desde < 0) throw new Fail(400, 'jarvis_pedido', 'Pedido inválido.');
+  const now = Date.now(), good = b.mudancas.map((c) => vet(c, env, now));
+  const refused = b.mudancas.filter((c, i) => !good[i]).map((c) => String(c?.id).slice(0, 64));
+  const items = good.filter(Boolean);
+  const limit = Math.min(PAGE, Math.max(1, Math.floor(b.limite) || PAGE));
+  const work = () => env.DB.batch([
+    ...(items.length ? [env.DB.prepare(`INSERT INTO itens (tipo, id, dados, atualizado, versao)
+      SELECT json_extract(j.value, '$.tipo'), json_extract(j.value, '$.id'), json_extract(j.value, '$.dados'), json_extract(j.value, '$.atualizado'),
+        (SELECT COALESCE(MAX(versao), 0) FROM itens) + j.key + 1
+      FROM json_each(?1) j WHERE true
+      ON CONFLICT (tipo, id) DO UPDATE SET dados = excluded.dados, atualizado = excluded.atualizado, versao = excluded.versao
+      WHERE excluded.atualizado > itens.atualizado`).bind(JSON.stringify(items))] : []),
+    // Só até PAGE_BYTES por vez, mas sempre ao menos um item.
+    env.DB.prepare(`SELECT tipo, id, dados, atualizado, versao FROM (
+        SELECT *, SUM(LENGTH(COALESCE(dados, ''))) OVER (ORDER BY versao) AS soma, ROW_NUMBER() OVER (ORDER BY versao) AS n
+        FROM (SELECT * FROM itens WHERE versao > ?1 ORDER BY versao LIMIT ?2))
+      WHERE n = 1 OR soma <= ?3 ORDER BY versao`).bind(b.desde, limit, PAGE_BYTES),
+    env.DB.prepare('SELECT COALESCE(MAX(versao), 0) AS topo FROM itens'),
+  ]);
+  let out;
+  try {
+    try { out = await work(); } catch (e) {
+      if (!/no such table/i.test(e?.message)) throw e;
+      await env.DB.batch(TABLES.map((sql) => env.DB.prepare(sql))); // primeiro uso: cria as tabelas sozinho
+      out = await work();
+    }
+  } catch (e) { throw dbFailure(e); }
+  const rows = out.at(-2).results, { topo } = out.at(-1).results[0];
+  // Banco recriado do zero: o aparelho está à frente e precisa recomeçar.
+  if (b.desde > topo) return Response.json({ itens: [], versao: 0, mais: false, reiniciar: true, recusados: refused });
+  const versao = rows.at(-1)?.versao ?? b.desde;
+  return Response.json({ itens: rows.map((r) => ({ tipo: r.tipo, id: r.id, atualizado: r.atualizado, dados: r.dados && JSON.parse(r.dados) })), versao, mais: versao < topo, recusados: refused });
+}
+
 async function route(request, env) {
   const url = new URL(request.url);
   const op = `${request.method} ${url.pathname}`;
-  if (op === 'GET /') return new Response(`Servidor do JARVIS no ar. IA gratuita: ${env.AI ? 'ligada' : 'sem o binding AI'}.`, { headers: { 'content-type': 'text/plain; charset=utf-8' } });
+  if (op === 'GET /') return new Response(`Servidor do JARVIS no ar. IA gratuita: ${env.AI ? 'ligada' : 'sem o binding AI'}. Memória na nuvem: ${env.DB ? 'ligada' : 'sem o binding DB'}.`, { headers: { 'content-type': 'text/plain; charset=utf-8' } });
   const ip = request.headers.get('cf-connecting-ip') ?? 'local';
   if (env.LIMITE && !(await env.LIMITE.limit({ key: ip })).success) throw new Fail(429, 'jarvis_limite', 'Pedidos demais em um minuto. Espere um pouco.');
   await authorize(request, env);
   switch (op) {
-    case 'GET /status': return Response.json({ gratis: !!env.AI, claude: !!env.ANTHROPIC_API_KEY, ouvir: !!(env.AI || env.ELEVENLABS_API_KEY), voz: !!env.ELEVENLABS_API_KEY });
+    case 'GET /status': return Response.json({ gratis: !!env.AI, claude: !!env.ANTHROPIC_API_KEY, ouvir: !!(env.AI || env.ELEVENLABS_API_KEY), voz: !!env.ELEVENLABS_API_KEY, memoria: !!env.DB });
+    case 'POST /memoria': return memory(request, env);
     case 'POST /ia': return think(request, env);
     case 'POST /v1/messages': return chat(request, env, url);
     case 'POST /falar': return speak(request, env);

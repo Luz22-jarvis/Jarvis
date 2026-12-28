@@ -5,7 +5,9 @@ import { reactor, waves } from './reactor.js';
 import { Effects } from './sounds.js';
 import { canCapture, Mic } from './mic.js';
 import { cloudVoices, hasAI, hasCloudEars, hasServer, newCode, normalizeUrl, status, transcribe } from './server.js';
-import { deleteChat, exportData, freeUnlessPaid, importData, load, parseBackup, save, saveChat, state, uid } from './store.js';
+import { decide, editMemory, forget, addMemory, hearing, KINDS, memoryCommand, relevant, scrub } from './memory.js';
+import { cloud as cloudSync, startSync, syncNow } from './sync.js';
+import { deleteChat, exportData, freeUnlessPaid, importData, load, parseBackup, save, saveChat, state, touch, uid } from './store.js';
 import { audioMode, canListen, chime, audioReady, DEVICE_VOICE, isMale, Listener, Speaker, unlockAudio, voices } from './voice.js';
 import { wakeCommand } from './wake.js';
 
@@ -16,6 +18,7 @@ let image = null;     // foto anexada, como data URL
 let running = null;   // AbortController da resposta em andamento
 let tab = 'tasks';
 let step = '';
+let editing = null;   // memória aberta para edição
 
 // ---------- estado e avisos ----------
 const mode = () => (standby() && !running && !speaker.speaking ? 'standby' : transcribing || running && !speaker.speaking ? 'thinking' : speaker.speaking ? 'speaking'
@@ -255,6 +258,7 @@ function bubble(v) {
   el.innerHTML = (v.did ?? []).map((d) => `<p class="did">${esc(d)}</p>`).join('')
     + (v.text ? render(v.text) : v.pending ? '<p class="pending">…</p>' : '')
     + links(v.links).map((l) => link(l.url, l.label, 'act')).join('')
+    + (v.suggest ? `<div class="ask"><p>Guardar na memória? “${esc(v.suggest.text)}”</p><button data-keep="1">Guardar</button><button data-keep="">Agora não</button></div>` : '')
     + (src.length ? `<div class="sources">Fontes:<br>${src.map((s) => link(s.url, s.label)).join('')}</div>` : '');
   return el;
 }
@@ -296,9 +300,12 @@ async function send(said) {
   if (!spoken) { $('input').value = ''; grow(); }
   setImage(null);
   const { settings } = state;
+  hearing(text);
+  // Só vai para a IA a parte da memória que tem a ver com a conversa.
+  const memories = () => relevant(state.memories, [...(chat?.view ?? []).filter((v) => v.role === 'user').slice(-3).map((v) => v.text), text].join(' '));
 
-  if (!chat) chat = { id: uid(), title: (text || 'Foto').slice(0, 60), ...newChatConfig(settings, state.memories), api: [], view: [] };
-  else if (hasAI()) adopt(chat, settings, state.memories);
+  if (!chat) chat = { id: uid(), title: (text || 'Foto').slice(0, 60), ...newChatConfig(settings, memories()), api: [], view: [] };
+  else if (hasAI()) adopt(chat, settings, memories());
   const c = chat;
   const mine = { role: 'user', text, ...(pic && { image: pic }) };
   const reply = { role: 'jarvis', text: '', did: [], links: [], pending: true };
@@ -325,8 +332,10 @@ async function send(said) {
   let ok = false, streamed = false; // algumas respostas curtas, como "Feito.", chegam prontas
 
   try {
-    if (!hasAI() || !navigator.onLine) {
-      const r = pic ? null : await localCommand(text);
+    const known = pic ? null : await memoryCommand(text, c.view.slice(0, viewStart));
+    if (known || !hasAI() || !navigator.onLine) {
+      const r = known ?? (pic ? null : await localCommand(text));
+      if (known?.open) { tab = 'memories'; showPanel(); }
       reply.text = r?.text ?? (hasAI()
         ? 'Estou sem internet. Agora só consigo ver horas e data, fazer contas e cuidar de tarefas, notas e timers.'
         : 'Ainda não consigo responder a isso. Conecte o servidor nas configurações para eu poder conversar.');
@@ -340,7 +349,7 @@ async function send(said) {
         chat: c, settings, spoken, signal: ctrl.signal,
         onText: (delta, full) => { streamed = true; reply.text = full; paintSoon(); if (speak()) speaker.push(delta); },
         onStatus: (s) => { step = s; refresh(); },
-        onTool: (r) => { if (r.did) reply.did.push(r.did); if (r.link) reply.links.push(r.link); paintSoon(); showPanel(); },
+        onTool: (r) => { if (r.did) reply.did.push(r.did); if (r.link) reply.links.push(r.link); if (r.suggest) reply.suggest = r.suggest; paintSoon(); showPanel(); },
         onStep: () => saveChat(c),
       });
       let res;
@@ -349,7 +358,7 @@ async function send(said) {
         // A chave paga saiu do servidor: segue na gratuita, sem incomodar a pessoa.
         settings.paidAI = false; freeUnlessPaid(settings); guard(save('settings'));
         c.api.length = apiStart;
-        adopt(c, settings, state.memories);
+        adopt(c, settings, memories());
         apiStart = c.api.length;
         c.api.push(userMessage(c, text, pic, spoken));
         res = await ask();
@@ -379,9 +388,10 @@ async function send(said) {
     delete reply.pending;
     running = null; step = '';
     if (ok && !speaker.items.length) fx.play('finish'); // se ainda está falando, o som vem no fim da fala
-    if (c.view.length) guard(saveChat(c));
+    if (c.view.length) guard(saveChat(c).then(() => touch('conversas', c.id)));
     else { state.chats = state.chats.filter((x) => x !== c); chat = null; }
     if (c.view.length > viewStart) paint(); else showChat();
+    guard(scrub()); // depois de mostrar: tira das conversas salvas o que foi esquecido
     showPanel();
     if (live && spoken && !state.settings.continuous) { if (state.settings.wake) setTalk(null); else stopLive(); }
     hear();
@@ -404,13 +414,46 @@ function openPanel(open) {
 function showPanel() {
   document.querySelectorAll('[data-tab]').forEach((b) => b.setAttribute('aria-selected', b.dataset.tab === tab));
   $('add-form').hidden = tab === 'chats';
+  $('find').hidden = tab !== 'memories' && tab !== 'chats';
+  showSync();
+  if (tab === 'memories' && editing) return; // não perde o que está sendo digitado
   $('add-input').placeholder = EMPTY[tab][0];
-  const items = tab === 'tasks' ? [...state.tasks].sort((a, b) => a.done - b.done) : state[tab];
+  const wanted = flat($('find').value);
+  const items = tab === 'tasks' ? [...state.tasks].sort((a, b) => a.done - b.done)
+    : $('find').hidden || !wanted ? state[tab] : state[tab].filter((it) => flat(tab === 'chats' ? `${it.title} ${it.view.map((v) => v.text).join(' ')}` : it.text).includes(wanted));
   $('list').replaceChildren(...items.map((it) => row(it)));
-  if (!items.length) $('list').innerHTML = `<li class="empty">${esc(EMPTY[tab][1])}</li>`;
+  if (!items.length) $('list').innerHTML = `<li class="empty">${esc(wanted && !$('find').hidden ? 'Nada encontrado.' : EMPTY[tab][1])}</li>`;
   showTimers();
 }
+const flat = (t) => t.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').trim();
+function showSync() {
+  const { state: s, at, message } = cloudSync;
+  $('sync').hidden = tab !== 'memories' && tab !== 'chats';
+  $('sync').textContent = { off: 'Guardado só neste aparelho.', busy: 'Sincronizando', missing: 'Guardado só neste aparelho. Falta ligar o banco D1 no servidor.', error: message,
+    ok: `Igual em todos os seus aparelhos. Atualizado às ${new Date(at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}.` }[s];
+  $('sync').dataset.state = s;
+}
+function editRow(it) {
+  const li = document.createElement('li'), f = document.createElement('form');
+  f.className = 'edit';
+  f.innerHTML = `<textarea aria-label="Texto da memória" maxlength="500" rows="3">${esc(it.text)}</textarea><select aria-label="Tipo">${Object.entries(KINDS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select><div class="row"><button type="button">Cancelar</button><button class="primary">Salvar</button></div>`;
+  const [box, kind] = f.elements;
+  kind.value = Object.hasOwn(KINDS, it.kind ?? '') ? it.kind : 'pessoal';
+  const close = () => { editing = null; showPanel(); };
+  f.querySelector('[type=button]').onclick = close;
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    // Pode ter sido apagada em outro aparelho enquanto a edição estava aberta.
+    const now = state.memories.find((m) => m.id === it.id);
+    if (!now) { toast('Esta memória foi apagada em outro aparelho.'); return close(); }
+    try { await editMemory(now, box.value, kind.value); } catch (err) { return toast(err.message); }
+    close();
+  };
+  li.append(f);
+  return li;
+}
 function row(it) {
+  if (tab === 'memories' && it.id === editing) return editRow(it);
   const li = document.createElement('li'), key = tab;
   if (key === 'tasks') {
     const box = Object.assign(document.createElement('input'), { type: 'checkbox', checked: it.done });
@@ -422,7 +465,7 @@ function row(it) {
   const main = document.createElement(key === 'chats' ? 'button' : 'div');
   main.className = 'item';
   main.textContent = key === 'chats' ? it.title : it.text;
-  const extra = key === 'chats' ? new Date(it.updated).toLocaleDateString('pt-BR') : it.due;
+  const extra = key === 'chats' ? new Date(it.updated).toLocaleDateString('pt-BR') : key === 'memories' ? `${KINDS[it.kind] ?? KINDS.pessoal}, ${new Date(it.created).toLocaleDateString('pt-BR')}` : it.due;
   if (extra) main.append(Object.assign(document.createElement('small'), { textContent: extra }));
   if (key === 'chats') { main.onclick = () => openChat(it); li.classList.toggle('current', it === chat); }
   const del = Object.assign(document.createElement('button'), { className: 'del', textContent: '×' });
@@ -431,16 +474,27 @@ function row(it) {
     if (key === 'chats') {
       if (it === chat && running) return toast('Espere a resposta terminar ou toque em parar.');
       if (!confirm('Apagar esta conversa?')) return;
-      await guard(deleteChat(it.id));
+      await guard(deleteChat(it.id).then(() => touch('conversas', it.id)));
       if (it === chat) { chat = null; showChat(); }
     } else {
+      if (key === 'memories') {
+        if (!confirm('Esquecer esta informação? O mesmo texto também sai das conversas salvas, em todos os aparelhos.')) return;
+        await guard(forget([it]).then(() => { if (!running) return scrub().then(() => { if (chat) showChat(); }); }));
+        return showPanel();
+      }
       if (key !== 'tasks' && !confirm('Apagar este item?')) return;
       state[key] = state[key].filter((x) => x !== it);
       guard(save(key));
     }
     showPanel();
   };
-  li.append(main, del);
+  li.append(main);
+  if (key === 'memories') {
+    const edit = Object.assign(document.createElement('button'), { className: 'del', innerHTML: '<svg viewBox="0 0 24 24"><path d="M5 19l1-4L16 5l3 3L9 18z"/></svg>', onclick: () => { editing = it.id; $('list').replaceChildren(...[...state.memories].map(row)); $('list').querySelector('textarea').focus(); } });
+    edit.setAttribute('aria-label', `Editar: ${it.text}`);
+    li.append(edit);
+  }
+  li.append(del);
   return li;
 }
 
@@ -581,6 +635,7 @@ async function tryConnect() {
         : knownVoices.some((v) => v.br) ? 'Voz da ElevenLabs conectada.' : 'Voz da ElevenLabs conectada, mas nenhuma é brasileira.');
       if (ok && form.voiceId.value === DEVICE_VOICE) lines.push('Para usá-la, escolha uma na seção Voz.');
     } catch (e) { voiceProblem = e.message; lines.push(`${e.message} Vou usar a voz do aparelho.`); }
+    lines.push(st.memoria ? 'Memória na nuvem conectada.' : 'Memória só neste aparelho.');
     cloud = { ok, up: true, ears: st.ouvir, claude: st.claude, problem: ai && !voiceProblem ? '' : lines.join(' '), url: draft.serverUrl, code: draft.accessCode };
     out.textContent = `${lines.join(' ')} Toque em Salvar.`;
   } catch (e) { out.textContent = e.message; cloud = { ok: false, ears: false, problem: e.message, url: draft.serverUrl, code: draft.accessCode }; }
@@ -616,6 +671,7 @@ form.onsubmit = async (e) => {
   syncSpeak();
   $('settings').close();
   showHero();
+  syncNow();
 };
 $('btn-cancel').onclick = () => $('settings').close();
 $('btn-test-voice').onclick = () => {
@@ -641,12 +697,13 @@ $('import-file').onchange = async (e) => {
   if (running) return toast('Espere a resposta terminar ou toque em parar.');
   let data;
   try { data = parseBackup(await f.text()); } catch (err) { return toast(err.message); }
-  if (!confirm('Restaurar este backup? Ele substitui tudo o que está no JARVIS deste aparelho.')) return;
+  if (!confirm(`Restaurar este backup? Ele substitui tudo o que está no JARVIS deste aparelho.${cloudSync.state === 'ok' ? ' Memórias e conversas que já estão na nuvem voltam em seguida.' : ''}`)) return;
   try { await importData(data); } catch { return toast('Não consegui restaurar o backup.'); }
   chat = null;
   $('settings').close();
   showChat(); showPanel(); syncSpeak();
   toast('Backup restaurado.');
+  syncNow();
 };
 
 // ---------- controles ----------
@@ -666,11 +723,27 @@ $('scrim').onclick = () => openPanel(false);
 $('btn-image').onclick = () => $('file').click();
 $('file').onchange = (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) readImage(f); };
 $('attachment-x').onclick = () => setImage(null);
-document.querySelectorAll('[data-tab]').forEach((b) => (b.onclick = () => { tab = b.dataset.tab; showPanel(); }));
-$('add-form').onsubmit = (e) => {
+document.querySelectorAll('[data-tab]').forEach((b) => (b.onclick = () => { tab = b.dataset.tab; editing = null; $('find').value = ''; showPanel(); }));
+$('find').oninput = () => { editing = null; showPanel(); };
+$('sync').onclick = () => syncNow();
+$('chat').addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-keep]');
+  if (!b || !chat) return;
+  if (running) return toast('Espere a resposta terminar ou toque em parar.');
+  const v = chat.view[[...$('chat').children].indexOf(b.closest('.msg'))];
+  if (!v?.suggest) return;
+  try { await decide(v.suggest, !!b.dataset.keep); } catch (err) { toast(err.message); }
+  showChat(); showPanel();
+});
+$('add-form').onsubmit = async (e) => {
   e.preventDefault();
   const text = $('add-input').value.trim();
   if (!text) return;
+  if (tab === 'memories') {
+    try { if ((await addMemory(text)).repeated) toast('Isso já está na memória.'); } catch (err) { return toast(err.message); }
+    $('add-input').value = ''; $('find').value = '';
+    return showPanel();
+  }
   state[tab].unshift({ id: uid(), created: Date.now(), text, ...(tab === 'tasks' && { due: '', done: false }) });
   $('add-input').value = '';
   guard(save(tab));
@@ -688,5 +761,13 @@ reactor($('reactor'), mode, () => {
   return speaker.speaking ? speaker.level : mic.level;
 });
 resumeWake();
+startSync({
+  busy: () => (running ? chat : null),
+  onState: showSync,
+  onChange: (changed, gone) => {
+    if (chat && gone.has(chat.id) && !running) { chat = null; showChat(); } else if (changed.has(chat) && !running) showChat();
+    showPanel();
+  },
+});
 waves($('waves'), () => speaker.level);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(console.error);

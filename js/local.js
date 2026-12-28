@@ -1,5 +1,6 @@
 // Comandos que funcionam sem chave e sem IA. Devolve null se não reconhecer o pedido.
 import { calc } from './calc.js';
+import { addMemory } from './memory.js';
 import { runTool, weather } from './tools.js';
 import { state } from './store.js';
 
@@ -26,8 +27,9 @@ export async function localCommand(raw) {
     return done(await runTool('criar_tarefa', { texto: m[1] }), 'Anotado na sua lista.');
   if ((m = /^(?:(?:nova|criar?|salvar?|salve) (?:uma )?nota|nota|anotar?|anote)[:,]?\s+(.+)$/is.exec(t)))
     return done(await runTool('criar_nota', { texto: m[1] }), 'Nota salva.');
-  if ((m = /^(?:lembre-se|lembre|memorize)(?: de)?(?: que)?[:,]?\s+(.+)$/is.exec(t)))
-    return done(await runTool('lembrar', { texto: m[1] }), 'Vou lembrar disso.');
+  if ((m = /^(?:lembre-se|lembre|memorize)(?: de)?(?: que)?[:,]?\s+(.+)$/is.exec(t))) {
+    try { const { item } = await addMemory(m[1]); return { text: 'Vou lembrar disso.', did: `Guardado na memória: ${item.text}` }; } catch (e) { return { text: e.message }; }
+  }
   if (/^((quais|liste|listar|mostre|mostrar|ver)( s[ãa]o)? )?(as )?(minhas )?tarefas$/i.test(t)) {
     const open = state.tasks.filter((x) => !x.done);
     return { text: open.length ? open.map((x) => `- ${x.text}${x.due ? ` (${x.due})` : ''}`).join('\n') : 'Sua lista de tarefas está vazia.' };
