@@ -9,6 +9,7 @@ export const DEFAULT_SETTINGS = {
   serverUrl: '', accessCode: '', cloudEars: false, cloudVoice: false,
   apiKey: '', // versões antigas guardavam a chave aqui; some ao conectar o servidor
   continuous: true,
+  wake: false, // escuta contínua, à espera de "JARVIS"
 };
 /** Junta o que estava salvo aos padrões; troca o jeito de falar uma única vez a cada perfil novo. */
 export const withDefaults = (saved) => ({ ...DEFAULT_SETTINGS, ...saved, ...((saved.profile ?? 1) < PROFILE.profile && PROFILE) });

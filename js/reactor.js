@@ -1,6 +1,6 @@
 // Núcleo animado. O movimento mostra o que o JARVIS está fazendo e acompanha o volume da voz.
 const CYAN = '88,211,247', AMBER = '255,180,84';
-const MODES = { idle: [0.25, CYAN], ready: [0.35, AMBER], listening: [0.6, AMBER], thinking: [1.6, CYAN], speaking: [0.7, CYAN] };
+const MODES = { idle: [0.25, CYAN], standby: [0.3, CYAN], ready: [0.35, AMBER], listening: [0.6, AMBER], thinking: [1.6, CYAN], speaking: [0.7, CYAN] };
 const BARS = 64, T = Math.PI * 2;
 export function reactor(canvas, getMode, getLevel) {
   const g = canvas.getContext('2d');

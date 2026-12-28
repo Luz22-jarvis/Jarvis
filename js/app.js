@@ -6,7 +6,8 @@ import { Effects } from './sounds.js';
 import { canCapture, Mic } from './mic.js';
 import { cloudVoices, hasAI, hasCloudEars, hasServer, newCode, normalizeUrl, status, transcribe } from './server.js';
 import { deleteChat, exportData, importData, load, parseBackup, save, saveChat, state, uid } from './store.js';
-import { audioMode, canListen, chime, DEVICE_VOICE, isMale, Listener, Speaker, unlockAudio, voices } from './voice.js';
+import { audioMode, canListen, chime, audioReady, DEVICE_VOICE, isMale, Listener, Speaker, unlockAudio, voices } from './voice.js';
+import { wakeCommand } from './wake.js';
 
 const $ = (id) => document.getElementById(id);
 const body = document.body;
@@ -17,9 +18,9 @@ let tab = 'tasks';
 let step = '';
 
 // ---------- estado e avisos ----------
-const mode = () => (transcribing || running && !speaker.speaking ? 'thinking' : speaker.speaking ? 'speaking'
+const mode = () => (standby() && !running && !speaker.speaking ? 'standby' : transcribing || running && !speaker.speaking ? 'thinking' : speaker.speaking ? 'speaking'
   : listener.active || mic.talking ? 'listening' : live ? 'ready' : 'idle');
-const CAPTION = { ready: 'Estou ouvindo. Pode falar.', listening: 'Ouvindo você', speaking: 'Toque no núcleo para interromper', idle: '' };
+const CAPTION = { standby: 'Diga “JARVIS” para me chamar', ready: 'Estou ouvindo. Pode falar.', listening: 'Ouvindo você', speaking: 'Toque no núcleo para interromper', idle: '' };
 const TAP = 'Toque na tela para ouvir a resposta';
 function refresh() {
   const m = mode();
@@ -28,14 +29,21 @@ function refresh() {
   body.classList.toggle('speaking', m === 'speaking');
   for (const li of $('signals').children) li.classList.toggle('on', li.dataset.on.split(' ').includes(m));
   fx.processing(m === 'thinking');
-  $('core').setAttribute('aria-label', m === 'speaking' ? 'Interromper a fala' : live ? 'Desativar microfone' : 'Ativar microfone');
   $('btn-send').setAttribute('aria-label', running ? 'Parar resposta' : 'Enviar');
-  for (const b of [$('btn-mic'), $('btn-live')]) b.setAttribute('aria-pressed', live);
-  $('btn-mic').setAttribute('aria-label', live ? 'Desativar microfone' : 'Ativar microfone');
-  $('btn-live').querySelector('span').textContent = live ? 'Desativar microfone' : 'Ativar microfone';
+  const { wake } = state.settings, talking = live && !!talk;
+  const label = wake ? (talking ? 'Encerrar conversa' : 'Falar agora') : live ? 'Desativar microfone' : 'Ativar microfone';
+  $('core').setAttribute('aria-label', m === 'speaking' ? 'Interromper a fala' : label);
+  body.classList.toggle('talking', talking);
+  for (const b of [$('btn-mic'), $('btn-live')]) b.setAttribute('aria-pressed', talking);
+  $('btn-mic').setAttribute('aria-label', label);
+  $('btn-live').querySelector('span').textContent = label;
+  $('btn-wake').setAttribute('aria-pressed', wake);
+  const micState = !live ? 'off' : m === 'speaking' || m === 'thinking' ? 'paused' : m === 'standby' ? 'standby' : 'on';
+  $('mic-state').dataset.state = micState;
+  $('mic-state').setAttribute('aria-label', { off: 'Microfone desligado', paused: 'Microfone em pausa', standby: 'Microfone aguardando “JARVIS”', on: 'Microfone ouvindo você' }[micState]);
   const doing = transcribing ? 'Entendendo' : step || 'Pensando';
-  $('caption').textContent = m === 'thinking' ? doing : speaker.blocked ? TAP : CAPTION[m];
-  $('status').textContent = { idle: 'Pronto', ready: 'Ouvindo', listening: 'Ouvindo', thinking: doing, speaking: 'Falando' }[m];
+  $('caption').textContent = m === 'thinking' ? doing : speaker.blocked ? TAP : m === 'idle' && armed ? 'Toque na tela uma vez para eu voltar a ouvir' : CAPTION[m];
+  $('status').textContent = { idle: 'Pronto', standby: 'Aguardando', ready: 'Ouvindo', listening: 'Ouvindo', thinking: doing, speaking: 'Falando' }[m];
 }
 let toastTimer;
 function toast(text) {
@@ -47,7 +55,10 @@ function toast(text) {
 const guard = (p) => p.catch((e) => { console.error(e); toast('Não consegui salvar neste aparelho. Verifique o espaço livre.'); });
 
 // ---------- voz ----------
-let live = false;          // microfone ativado pela pessoa
+let live = false;          // microfone aberto
+let talk = null;           // null: só atende a "JARVIS"; 'window': espera um comando por alguns segundos; 'open': conversa livre
+let armed = false;         // escuta contínua pedida, mas falta um toque para o iPad liberar o microfone
+const standby = () => live && !talk;
 let transcribing = null;   // AbortController da transcrição em andamento
 let resumeTimer = 0;
 let wakeLock = null;
@@ -62,8 +73,9 @@ const speaker = new Speaker({
 /** Com o servidor: gravação própria e transcrição da ElevenLabs. */
 const mic = new Mic({
   onSpeech: refresh,
-  onLost: () => stopLive('O iPad interrompeu o microfone. Toque para ativar de novo.'),
+  onLost: () => { stopLive('O iPad interrompeu o microfone. Toque para ativar de novo.'); rearm(); },
   onUtterance: async (pcm) => {
+    if (standby()) { mic.resume(); check(pcm); return; }
     const ctrl = (transcribing = new AbortController());
     refresh();
     let text = '';
@@ -73,11 +85,35 @@ const mic = new Mic({
     heard(text);
   },
 });
+/**
+ * Aguardando "JARVIS": confere cada fala sem fechar o microfone, para não perder um comando dito logo depois.
+ * De falas longas, confere antes só o começo: gasta menos da cota gratuita e envia menos conversa alheia.
+ */
+const RATE = 16000;
+let checks = new AbortController(), queue = Promise.resolve(), waiting = 0, failures = 0;
+function dropChecks() { checks.abort(); checks = new AbortController(); }
+function check(pcm) {
+  if (waiting > 2) return;
+  waiting++;
+  const { signal } = checks;
+  queue = queue.then(async () => {
+    if (signal.aborted) return;
+    if (standby() && pcm.length > 4.5 * RATE && wakeCommand(await transcribe(pcm.slice(0, 3 * RATE), signal)) === null) return;
+    const text = await transcribe(pcm, signal);
+    failures = 0;
+    if (!signal.aborted) heard(text);
+  }).catch((e) => {
+    if (signal.aborted) return;
+    console.error(e);
+    // Sem servidor ou sem cota, insistir a cada ruído não ajuda.
+    if (++failures >= 3) { failures = 0; stopLive(`${e.message} Desliguei a escuta; toque em Falar agora para tentar de novo.`); }
+  }).finally(() => { waiting--; });
+}
 /** Sem o servidor: reconhecimento do próprio navegador. */
-let refused = 0;
+let refused = 0, partial = false;
 const listener = new Listener({
-  onText: (t) => { $('caption').textContent = t; },
-  onEnd: (t) => { refused = 0; if (live) heard(t); refresh(); },
+  onText: (t) => { partial = !!t; if (!standby() || wakeCommand(t) !== null) $('caption').textContent = t; },
+  onEnd: (t) => { refused = 0; partial = false; if (live) heard(t); refresh(); },
   onError: (e) => {
     if (e === 'network' && ++refused < 3) return;
     stopLive(e === 'not-allowed' || e === 'service-not-allowed'
@@ -86,15 +122,44 @@ const listener = new Listener({
   },
 });
 
+const setWake = (on) => { state.settings.wake = on; if (!on) armed = false; guard(save('settings')); };
+let talkTimer = 0, deadline = 0;
+function setTalk(value) {
+  talk = value;
+  clearTimeout(talkTimer); deadline = 0;
+  mic.vad.silence = value ? 0.9 : 0.6; // para reconhecer só o nome, uma pausa menor basta
+  refresh();
+}
+/** Sem comando dentro do prazo, volta a esperar por "JARVIS". */
+function watchTalk() {
+  clearTimeout(talkTimer);
+  if (talk !== 'window') return;
+  deadline ||= performance.now() + 10000;
+  talkTimer = setTimeout(() => {
+    if (mic.talking || partial || running || transcribing || speaker.speaking) watchTalk(); else setTalk(null);
+  }, Math.max(300, deadline - performance.now()));
+}
+const acknowledge = (text) => { if (state.settings.speak) speaker.say(text); else { fx.play('start'); toast(text); hear(); } };
+
 function heard(text) {
   if (!live) return;
-  if (!/[\p{L}\p{N}]/u.test(text)) { hear(); refresh(); return; }
-  if (/^(jarvis[, ]+)?(pare de (me )?ouvir|(desativ|deslig)(ar|ue|a|ue) o microfone|encerr(ar|e|a) (a )?conversa)[.!]?$/i.test(text.trim())) {
+  const called = wakeCommand(text), command = (called ?? text).trim();
+  if (standby() && called === null || called === null && !/[\p{L}\p{N}]/u.test(text)) { hear(); refresh(); return; }
+  const { wake, userName } = state.settings;
+  if (/^(pare de (me )?ouvir|(desativ|deslig)(ar|ue|a|e) (o microfone|a escuta( contínua)?))[.!]?$/i.test(command)) {
+    setWake(false); stopLive();
+    if (state.settings.speak) speaker.say('Microfone desativado.');
+    return;
+  }
+  if (/^encerr(ar|e|a) (a )?conversa[.!]?$/i.test(command)) {
+    if (wake) { setTalk(null); acknowledge('Conversa encerrada.'); return; }
     stopLive();
     if (state.settings.speak) speaker.say('Microfone desativado.');
     return;
   }
-  send(text);
+  if (talk !== 'open') setTalk('window');
+  if (!command) { acknowledge(`À disposição${userName ? `, ${userName}` : ''}.`); return; }
+  send(command);
 }
 /** Volta a ouvir quando ninguém está falando nem pensando. A pausa evita captar o fim da própria voz. */
 function hear() {
@@ -103,26 +168,31 @@ function hear() {
   resumeTimer = setTimeout(() => {
     if (!live || running || transcribing || speaker.speaking) return;
     if (mic.open) mic.resume(); else listener.start();
+    watchTalk();
     refresh();
   }, 450); // também deixa os efeitos sonoros terminarem
 }
 function hush() { clearTimeout(resumeTimer); mic.pause(); listener.cancel(); }
 
-async function startLive() {
+/** first: 'open' para conversar já, null para esperar por "JARVIS". auto: retomada sem a pessoa tocar no botão. */
+async function startLive(first = 'open', auto = false) {
   if (live) return;
   const cloud = hasCloudEars() && canCapture;
-  if (!cloud && !canListen) { toast('Conecte o servidor nas configurações para falar comigo, ou use o ditado do teclado.'); return; }
-  live = true;
-  speaker.stop();
+  if (!cloud && !canListen) { armed = false; toast('Conecte o servidor nas configurações para falar comigo, ou use o ditado do teclado.'); return; }
+  live = true; armed = false;
+  if (!auto) speaker.stop();
   audioMode(true);
-  refresh();
+  setTalk(first);
   if (cloud) {
     try { await mic.start(); } catch (e) {
       console.error(e);
+      if (e.name === 'NotAllowedError' && state.settings.wake) setWake(false);
       stopLive(e.name === 'NotAllowedError' ? 'O microfone está bloqueado. Libere-o nos Ajustes do Safari para este site.' : 'Não consegui abrir o microfone.');
       return;
     }
     if (!live) { mic.stop(); return; } // desativado enquanto o iPad pedia permissão
+    if (!(await audioReady())) { stopLive(); rearm(); return; } // falta um toque
+    if (!live) return;
   } else if (!running) listener.start(); // o Safari exige que comece dentro do toque
   fx.play('start');
   hear();
@@ -131,23 +201,45 @@ async function startLive() {
 function stopLive(message) {
   live = false;
   clearTimeout(resumeTimer);
-  transcribing?.abort(); transcribing = null;
+  transcribing?.abort(); transcribing = null; dropChecks(); partial = false;
   mic.stop(); listener.cancel();
   audioMode(false);
   wakeLock?.release().catch(() => {}); wakeLock = null;
   if (message) toast(message);
-  refresh();
+  setTalk(null);
 }
-const toggleLive = () => (live ? stopLive() : startLive());
+function rearm() { armed = state.settings.wake; refresh(); }
+/** Botão do microfone: conversa sem dizer o nome. Com a escuta contínua, encerrar volta a esperar por "JARVIS". */
+function toggleLive() {
+  if (!live) return startLive();
+  if (!state.settings.wake) return stopLive();
+  dropChecks();
+  if (!talk) fx.play('start');
+  setTalk(talk ? null : 'open');
+  hear();
+}
+function toggleWake() {
+  setWake(!state.settings.wake);
+  if (!state.settings.wake) stopLive(); else if (!live) startLive(null); else refresh();
+}
+/** Sem toque, só retoma se o microfone já estiver autorizado: não abre um pedido de permissão do nada. */
+async function resumeWake() {
+  if (!state.settings.wake || live) return;
+  rearm();
+  try { if ((await navigator.permissions.query({ name: 'microphone' })).state !== 'granted') return; } catch { return; }
+  if (armed && !document.hidden && hasCloudEars()) startLive(null, true);
+}
 // O Safari só libera o som nestes eventos; no início do toque (pointerdown) ele ignora o pedido.
 let released = -1e9;
-for (const type of ['touchend', 'click', 'keydown']) document.addEventListener(type, () => {
+for (const type of ['touchend', 'click', 'keydown']) document.addEventListener(type, (e) => {
   unlockAudio();
   if (speaker.release()) released = performance.now();
   else if (state.settings.speak) speaker.unlock();
+  // O primeiro toque também religa a escuta contínua, menos nos controles que já cuidam do microfone.
+  if (armed && !live && !e.target.closest?.('#btn-wake, #btn-live, #btn-mic, #core, #btn-settings, #settings')) startLive(null, true);
 }, { capture: true, passive: true });
 // O iPad corta o microfone de apps em segundo plano; melhor desligar de forma clara.
-document.addEventListener('visibilitychange', () => { if (document.hidden && live) stopLive(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) resumeWake(); else if (live) { stopLive(); rearm(); } });
 
 // ---------- conversa ----------
 function bubble(v) {
@@ -279,7 +371,8 @@ async function send(said) {
     else { state.chats = state.chats.filter((x) => x !== c); chat = null; }
     if (c.view.length > viewStart) paint(); else showChat();
     showPanel();
-    if (live && spoken && !state.settings.continuous) stopLive(); else hear();
+    if (live && spoken && !state.settings.continuous) { if (state.settings.wake) setTalk(null); else stopLive(); }
+    hear();
     refresh();
   }
 }
@@ -497,6 +590,7 @@ form.onsubmit = async (e) => {
   if (cloud.claude) state.settings.apiKey = '';
   if (url && code && cloud.problem) toast(cloud.problem);
   if (live) stopLive();
+  if (state.settings.wake) startLive(null, true);
   guard(save('settings'));
   if (!state.settings.speak) speaker.stop();
   syncSpeak();
@@ -543,6 +637,7 @@ $('input').oninput = grow;
 $('input').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } };
 $('btn-mic').onclick = $('btn-live').onclick = toggleLive;
 $('core').onclick = () => { if (performance.now() - released < 500) return; if (speaker.speaking) { running?.abort(); speaker.stop(); } else if (!running) toggleLive(); };
+$('btn-wake').onclick = toggleWake;
 $('btn-voice').onclick = () => { state.settings.speak = !state.settings.speak; if (state.settings.speak) speaker.unlock(); else speaker.stop(); guard(save('settings')); syncSpeak(); toast(state.settings.speak ? 'Respostas faladas ativadas.' : 'Respostas faladas desativadas.'); };
 $('btn-new').onclick = () => { openChat(null); };
 $('btn-settings').onclick = openSettings;
@@ -568,6 +663,10 @@ try { await load(); } catch (e) { console.error(e); toast('Não consegui abrir o
 navigator.storage?.persist?.().catch(() => {});
 audioMode(false); syncSpeak(); showChat(); showPanel(); tick(); refresh();
 setInterval(tick, 500);
-reactor($('reactor'), mode, () => (speaker.speaking ? speaker.level : mic.level));
+reactor($('reactor'), mode, () => {
+  $('mic-state').style.setProperty('--level', mic.level.toFixed(2));
+  return speaker.speaking ? speaker.level : mic.level;
+});
+resumeWake();
 waves($('waves'), () => speaker.level);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(console.error);

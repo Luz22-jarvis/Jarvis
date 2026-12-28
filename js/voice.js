@@ -209,6 +209,12 @@ export function unlockAudio() {
   const ctx = audioContext();
   if (ctx.state !== 'running') ctx.resume().catch(() => {});
 }
+/** Espera o som ficar ativo; false se o navegador ainda exigir um toque. */
+export async function audioReady() {
+  const ctx = audioContext();
+  for (let i = 0; i < 10 && ctx.state !== 'running'; i++) { ctx.resume().catch(() => {}); await new Promise((r) => setTimeout(r, 100)); }
+  return ctx.state === 'running';
+}
 /** Diz ao iPad como usar o som: com o microfone aberto ou só tocando. */
 export function audioMode(mic) {
   try { if (navigator.audioSession) navigator.audioSession.type = mic ? 'play-and-record' : 'playback'; } catch { /* Safari antigo */ }

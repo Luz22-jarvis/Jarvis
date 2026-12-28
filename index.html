@@ -21,6 +21,7 @@
     <button id="btn-panel" class="icon-btn" aria-label="Abrir painel" aria-expanded="false" aria-controls="panel">
       <svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10"/></svg></button>
     <div class="brand"><strong>JARVIS</strong><span id="status">Pronto</span></div>
+    <span id="mic-state" role="img" data-state="off" aria-label="Microfone desligado"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/><path class="slash" d="M4 4l16 16"/></svg></span>
     <time id="clock"></time>
     <button id="btn-voice" class="icon-btn" aria-pressed="false" aria-label="Respostas em voz alta">
       <svg viewBox="0 0 24 24"><path d="M4 10v4h4l5 4V6l-5 4z"/><path class="waves" d="M16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/><path class="mute" d="M17 10l4 4M21 10l-4 4"/></svg></button>
@@ -52,9 +53,10 @@
       <canvas id="waves" width="640" height="80" aria-hidden="true"></canvas>
       <p id="caption" role="status"></p>
       <div class="controls">
-      <ul id="signals" aria-hidden="true"><li data-on="ready listening">Escuta</li><li data-on="thinking">Processamento</li><li data-on="speaking">Fala</li></ul>
+      <ul id="signals" aria-hidden="true"><li data-on="standby ready listening">Escuta</li><li data-on="thinking">Processamento</li><li data-on="speaking">Fala</li></ul>
       <button id="btn-live" type="button" aria-pressed="false">
         <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/><path class="slash" d="M4 4l16 16"/></svg><span>Ativar microfone</span></button>
+      <button id="btn-wake" type="button" aria-pressed="false"><i aria-hidden="true"></i>Escuta contínua</button>
       </div>
     </div>
     <div id="scroll">
@@ -116,7 +118,7 @@
       <label>Volume da voz <output></output><input type="range" name="volume" min="0" max="1" step="0.05"></label>
       <label>Volume dos efeitos sonoros <output></output><input type="range" name="fxVolume" min="0" max="1" step="0.05"></label>
       <p class="hint">O tom vale só para a voz do aparelho. A ElevenLabs aceita velocidade de 0,70 a 1,20.</p>
-      <label class="check"><input type="checkbox" name="continuous"> Conversa contínua: voltar a ouvir depois de responder</label>
+      <label class="check"><input type="checkbox" name="continuous"> Conversa contínua: voltar a ouvir depois de responder, sem repetir “JARVIS” por alguns segundos</label>
       <button type="button" id="btn-test-voice">Testar voz</button>
     </fieldset>
     <fieldset>

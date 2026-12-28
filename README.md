@@ -64,6 +64,18 @@ O JARVIS fala todas as respostas, digitadas ou por voz. Para ativar ou desativar
 
 Toque no núcleo para interromper uma resposta. Para desligar, toque em **Desativar microfone** ou diga "encerrar conversa".
 
+### Chamar pelo nome
+
+1. Toque em **Escuta contínua** e permita o microfone. O ícone no topo fica azul: o JARVIS espera o nome dele.
+2. Diga "JARVIS". Ele responde "À disposição, Sr. Luz" e espera o comando por cerca de 10 segundos. Também funciona em uma frase só: "JARVIS, que horas são?".
+3. Depois de responder, ele continua ouvindo por alguns segundos sem precisar do nome e então volta a esperar. Para exigir o nome sempre, desligue **Conversa contínua** nas configurações.
+
+Ícone do microfone: riscado, desligado; azul, esperando "JARVIS"; âmbar, ouvindo você; apagado, em pausa enquanto pensa ou fala.
+
+- **Falar agora** dispensa o nome. "JARVIS, desative a escuta" desliga tudo.
+- Ao sair do app ou bloquear a tela, o microfone desliga. Ao voltar, ele religa sozinho se o Safari permitir, ou depois de um toque na tela.
+- Para o Safari não perguntar toda vez, abra o menu da página na barra de endereço, **Ajustes do Site → Microfone → Permitir**.
+
 ### Ajustar a voz
 
 Nas configurações, em **Voz**, há controles separados de tom (padrão 0,80), velocidade (0,90), volume (1,00) e volume dos efeitos sonoros (15%; zero desliga). A escolha automática prefere Ricardo, Felipe e outras vozes masculinas brasileiras.
@@ -72,7 +84,7 @@ O JARVIS só usa as vozes que o Safari informa. Para baixar outras, abra nos Aju
 
 ### Quanto dá para usar de graça
 
-A Cloudflare dá 10.000 "neurons" por dia, renovados às 21h no horário de Brasília. Pela estimativa deste projeto, são pouco mais de cem trocas curtas por dia; fotos e conversas longas gastam mais. No plano Free, quando a cota acaba, o JARVIS avisa e nada é cobrado.
+A Cloudflare dá 10.000 "neurons" por dia, renovados às 21h no horário de Brasília. Pela estimativa deste projeto, são pouco mais de cem trocas curtas por dia; fotos e conversas longas gastam mais. A escuta contínua também gasta: cada fala por perto é transcrita para procurar o nome (das longas, só os 3 primeiros segundos). Com TV ou muita conversa em volta, desligue-a. No plano Free, quando a cota acaba, o JARVIS avisa e nada é cobrado.
 
 A IA gratuita erra mais que as pagas e não pesquisa na internet. Confira informações importantes.
 
@@ -113,6 +125,7 @@ Quem tiver créditos na [Anthropic](https://platform.claude.com) pode cadastrar 
 - Tarefas, notas, memórias, conversas e o código de acesso ficam guardados só no aparelho, sem criptografia adicional. Não use o JARVIS em aparelhos compartilhados.
 - As mensagens, as fotos e as memórias são enviadas à Cloudflare para gerar as respostas, ou à Anthropic, se você escolher a IA paga.
 - O nome da cidade é enviado ao [Open-Meteo](https://open-meteo.com) para a previsão do tempo.
+- Com a **Escuta contínua** ligada, o que for dito perto do iPad é enviado à Cloudflare para procurar a palavra "JARVIS", inclusive a fala de outras pessoas. O que não tem o nome é descartado: não vai para a IA nem para o histórico. Avise quem estiver por perto e desligue quando não estiver usando.
 - Com o microfone ativado, cada fala detectada é enviada à Cloudflare para virar texto. Se você configurar a ElevenLabs, ela recebe o texto das respostas para virar voz e, quando a transcrição gratuita falha, também a fala. Sem o servidor, a fala usa o reconhecimento do navegador, que pode usar os servidores da Apple ou do Google.
 - O código do servidor não guarda conversas nem áudio.
 - Outras páginas publicadas no mesmo endereço `SEU-USUARIO.github.io` conseguem ler estes dados. Não publique ali código em que você não confia.
@@ -140,6 +153,7 @@ Quem tiver créditos na [Anthropic](https://platform.claude.com) pode cadastrar 
 | `worker/index.js`, `wrangler.jsonc` | IA gratuita, transcrição e proteção das chaves |
 | `js/server.js` | Comunicação do app com o servidor |
 | `js/mic.js`, `js/mic-worklet.js` | Microfone e detecção de fala |
+| `js/wake.js` | Palavra de ativação |
 | `js/voice.js` | Fala, escolha da voz e som |
 | `js/sounds.js` | Efeitos sonoros |
 | `js/store.js` | Dados no aparelho e backup |

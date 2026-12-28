@@ -7,6 +7,7 @@ import { localCommand, parseDuration } from '../js/local.js';
 import { plain, render } from '../js/markdown.js';
 import { DEFAULT_SETTINGS, exportData, importData, parseBackup, state, withDefaults } from '../js/store.js';
 import { aloud, isMale, rankVoices, sentences } from '../js/voice.js';
+import { wakeCommand } from '../js/wake.js';
 
 test('calculadora', () => {
   for (const [c, v] of [['2+3*4', 14], ['(2+3)*4', 20], ['2^3^2', 512], ['-2^2', -4], ['0,1+0,2', 0.3], ['1.234,5*2', 2469], ['3.5*2', 7], ['15% * 240', 36], ['200+10%', 220], ['200-10%', 180], ['10 ÷ 4', 2.5]])
@@ -144,4 +145,12 @@ test('padrões de voz e personalidade, aplicados uma única vez a quem já usava
   const { system } = newChatConfig(d, []);
   assert.match(system, /Chame o usuário de "Sr\. Luz", com parcimônia/);
   assert.match(system, /sarcasmo moderado/);
+});
+
+test('palavra de ativação', () => {
+  for (const t of ['Jarvis', 'Jarvis.', 'Ei, Jarvis!', 'Oi Járvis', 'JARVIS?', 'Bom dia, Jarviz', 'Já vis.', 'Javis', 'Jarbas']) assert.equal(wakeCommand(t), '', t);
+  assert.equal(wakeCommand('Jarvis, que horas são?'), 'que horas são?');
+  assert.equal(wakeCommand('Tá bom. Jarvis, Jarvis, acenda a luz.'), 'acenda a luz.');
+  assert.equal(wakeCommand('Que horas são agora, Jarvis?'), 'Que horas são agora');
+  for (const t of ['', 'Que horas são?', 'O jardim é bonito', 'Eu já vi isso', 'Já visitei', 'Chaves', 'serviço', 'Obrigado.']) assert.equal(wakeCommand(t), null, t);
 });

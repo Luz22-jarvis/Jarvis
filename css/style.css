@@ -58,6 +58,17 @@ input:not([type=checkbox],[type=range]),select{min-height:44px;padding:8px 12px;
 #signals [data-on~=ready].on::before{background:var(--amber);box-shadow:0 0 8px var(--amber)}
 @keyframes pulse{to{opacity:.45}}
 #btn-live{display:inline-flex;align-items:center;gap:8px;min-height:48px;padding:0 20px;border-radius:24px;border:1px solid var(--glow);background:none;color:var(--glow);font-weight:600}
+#btn-wake{display:inline-flex;align-items:center;gap:10px;min-height:48px;padding:0 18px;border-radius:24px;border:1px solid var(--line);background:none;color:var(--muted);font-weight:600}
+#btn-wake i{width:34px;height:20px;border-radius:10px;background:var(--line);position:relative;transition:background .2s}
+#btn-wake i::after{content:"";position:absolute;inset:3px auto 3px 3px;width:14px;border-radius:50%;background:var(--text);transition:translate .2s}
+#btn-wake[aria-pressed=true]{border-color:var(--glow);color:var(--text)}
+#btn-wake[aria-pressed=true] i{background:var(--glow)}#btn-wake[aria-pressed=true] i::after{translate:14px 0;background:#04202b}
+#mic-state{--level:0;width:32px;height:32px;flex:none;display:grid;place-items:center;border-radius:50%;color:var(--muted);margin-right:4px}
+#mic-state svg{width:20px;height:20px}
+#mic-state:not([data-state=off]) .slash{display:none}
+#mic-state[data-state=standby]{color:var(--glow);box-shadow:0 0 0 calc(1px + var(--level)*7px) rgb(88 211 247/.35)}
+#mic-state[data-state=on]{color:#2b1a00;background:var(--amber);box-shadow:0 0 0 calc(1px + var(--level)*8px) rgb(255 180 84/.4)}
+#mic-state[data-state=paused]{opacity:.5}
 #btn-live[aria-pressed=true]{border-color:var(--amber);color:var(--amber)}
 #btn-live[aria-pressed=false] .slash{display:none}
 #scroll{flex:none;margin-bottom:auto}
@@ -100,7 +111,7 @@ a{color:var(--glow)}
 .send{width:44px;height:44px;border:0;border-radius:50%;background:var(--glow);color:#04202b;display:grid;place-items:center;flex:none}
 .send .square{display:none;fill:currentColor}
 .busy .send .arrow{display:none}.busy .send .square{display:inline}
-.live #btn-mic{background:var(--amber);color:#2b1a00}
+.talking #btn-mic{background:var(--amber);color:#2b1a00}
 #attachment{max-width:780px;margin:0 auto 8px;display:flex;align-items:center;gap:12px}
 #attachment img{height:64px;border-radius:8px}
 #attachment button{border:0;background:none;color:var(--muted);min-height:44px}
@@ -127,6 +138,6 @@ fieldset{border:0;border-top:1px solid var(--line);padding:14px 0 8px;margin:0}l
  .panel-open #panel{visibility:visible;transform:none}
  #scrim{position:fixed;inset:0;z-index:9}
 }
-@media (max-width:480px){#clock{display:none}.brand{gap:8px}.brand strong{letter-spacing:.12em}.top{gap:0}}
+@media (max-width:480px){.controls{gap:8px}#btn-live,#btn-wake{min-height:44px;padding:0 12px;font-size:15px}#clock{display:none}.brand{gap:8px}.brand strong{letter-spacing:.12em}.top{gap:0}}
 @media (max-height:480px){.chatting #stage{display:none}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
