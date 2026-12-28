@@ -95,3 +95,10 @@ test('ouvir de graça: envia WAV, descarta frase inventada, usa a ElevenLabs só
   assert.equal(calls.length, 0);
   assert.equal(await hear({ ...ENV, AI }), 'reserva');
 });
+test('informa se a IA gratuita está disponível', async () => {
+  const free = { ALLOWED_ORIGIN: SITE, CODIGO_ACESSO: CODE, AI: { run() {} } };
+  assert.deepEqual(await (await ask('/status', { env: free })).json(), { gratis: true, claude: false, ouvir: true, voz: false });
+  const home = async (env) => (await ask('/', { env, code: '', origin: '' })).text();
+  assert.equal(await home(free), 'Servidor do JARVIS no ar. IA gratuita: ligada.');
+  assert.match(await home(ENV), /sem o binding AI/);
+});

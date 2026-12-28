@@ -43,7 +43,7 @@ Se você for menor que a idade indicada, não crie a conta. Peça a um responsá
 1. Entre em [dash.cloudflare.com](https://dash.cloudflare.com) e fique no plano **Free**. Não assine o Workers Paid.
 2. Abra **Workers & Pages → Create → Import a repository**, conecte o GitHub e escolha o repositório **Jarvis**.
 3. Deixe o nome do projeto como `jarvis`, não mude os outros campos e toque em **Save and Deploy**. A Cloudflare publica a branch `main`.
-4. Copie o endereço do servidor, parecido com `https://jarvis.seu-nome.workers.dev`. Aberto no Safari, ele mostra "Servidor do JARVIS no ar."
+4. Copie o endereço do servidor, parecido com `https://jarvis.seu-nome.workers.dev`. Aberto no Safari, ele mostra "Servidor do JARVIS no ar. IA gratuita: ligada."
 
 A ligação com a IA gratuita já está em `wrangler.jsonc`. Não há chave de IA para criar.
 
@@ -90,7 +90,7 @@ Quem tiver créditos na [Anthropic](https://platform.claude.com) pode cadastrar 
 |---|---|
 | "O código de acesso não confere" | Gere outro código e atualize `CODIGO_ACESSO` |
 | "Não consegui falar com o servidor" | Confira o endereço e se `ALLOWED_ORIGIN`, em `wrangler.jsonc`, é o endereço do seu site |
-| "O servidor ainda não tem a IA gratuita" | Publique de novo a versão atual do repositório na Cloudflare |
+| "O servidor ainda não tem a IA gratuita" | Abra o endereço do servidor no Safari. Se a mensagem não terminar em "IA gratuita: ligada.", publique de novo a branch `main` na Cloudflare |
 | "A cota gratuita de hoje acabou" | Espere a renovação, às 21h de Brasília |
 | "Esta voz exige um plano pago" | Escolha outra voz nas configurações |
 | Microfone bloqueado | Nos Ajustes do iPad, em Safari → Microfone, escolha Permitir ou Perguntar |

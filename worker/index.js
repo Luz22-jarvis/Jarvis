@@ -160,7 +160,7 @@ async function voices(env) {
 async function route(request, env) {
   const url = new URL(request.url);
   const op = `${request.method} ${url.pathname}`;
-  if (op === 'GET /') return new Response('Servidor do JARVIS no ar.', { headers: { 'content-type': 'text/plain; charset=utf-8' } });
+  if (op === 'GET /') return new Response(`Servidor do JARVIS no ar. IA gratuita: ${env.AI ? 'ligada' : 'sem o binding AI'}.`, { headers: { 'content-type': 'text/plain; charset=utf-8' } });
   const ip = request.headers.get('cf-connecting-ip') ?? 'local';
   if (env.LIMITE && !(await env.LIMITE.limit({ key: ip })).success) throw new Fail(429, 'jarvis_limite', 'Pedidos demais em um minuto. Espere um pouco.');
   await authorize(request, env);
