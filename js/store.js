@@ -7,12 +7,19 @@ const PROFILE = { profile: 2, userName: 'Sr. Luz', voiceId: 'aparelho', voice: '
 export const DEFAULT_SETTINGS = {
   ...PROFILE, city: '', brain: 'gratis', effort: 'medium', webSearch: true,
   serverUrl: '', accessCode: '', cloudEars: false, cloudVoice: false,
+  paidAI: false, // o servidor informou que tem uma chave de IA paga
   apiKey: '', // versões antigas guardavam a chave aqui; some ao conectar o servidor
   continuous: true,
   wake: false, // escuta contínua, à espera de "JARVIS"
 };
+/** Sem chave de IA paga no servidor, vale sempre a gratuita (Workers AI), mesmo que outra esteja gravada. */
+export function freeUnlessPaid(s) {
+  const paid = s.serverUrl && s.accessCode ? s.paidAI : !!s.apiKey;
+  if (!paid) s.brain = 'gratis';
+  return s;
+}
 /** Junta o que estava salvo aos padrões; troca o jeito de falar uma única vez a cada perfil novo. */
-export const withDefaults = (saved) => ({ ...DEFAULT_SETTINGS, ...saved, ...((saved.profile ?? 1) < PROFILE.profile && PROFILE) });
+export const withDefaults = (saved) => freeUnlessPaid({ ...DEFAULT_SETTINGS, ...saved, ...((saved.profile ?? 1) < PROFILE.profile && PROFILE) });
 const LISTS = ['tasks', 'notes', 'memories', 'timers'];
 
 export const state = { settings: { ...DEFAULT_SETTINGS }, tasks: [], notes: [], memories: [], timers: [], chats: [] };
@@ -42,7 +49,7 @@ export async function load() {
   const values = await tx('readonly', (s) => s.getAll());
   let old = false;
   keys.forEach((k, i) => {
-    if (k === 'settings') { state.settings = withDefaults(values[i]); if (values[i].profile !== state.settings.profile) old = true; }
+    if (k === 'settings') { state.settings = withDefaults(values[i]); if (values[i].profile !== state.settings.profile || values[i].brain !== state.settings.brain) old = true; }
     else if (LISTS.includes(k)) state[k] = values[i];
     else if (k.startsWith('chat:')) state.chats.push(values[i]);
   });
@@ -59,7 +66,7 @@ export async function deleteChat(id) {
 
 export function exportData() {
   // Acesso ao servidor nunca sai do aparelho no backup.
-  const { apiKey, serverUrl, accessCode, cloudEars, cloudVoice, ...settings } = state.settings;
+  const { apiKey, serverUrl, accessCode, cloudEars, cloudVoice, paidAI, ...settings } = state.settings;
   return JSON.stringify({ app: 'jarvis', version: 1, ...state, settings }, null, 1);
 }
 
@@ -77,8 +84,8 @@ export function parseBackup(json) {
 }
 export async function importData(d) {
   // Nem entra por ele: um backup alterado poderia mandar o código a outro servidor.
-  const { apiKey, serverUrl, accessCode, cloudEars, cloudVoice } = state.settings;
-  const settings = { ...DEFAULT_SETTINGS, ...d.settings, apiKey, serverUrl, accessCode, cloudEars, cloudVoice };
+  const { apiKey, serverUrl, accessCode, cloudEars, cloudVoice, paidAI } = state.settings;
+  const settings = freeUnlessPaid({ ...DEFAULT_SETTINGS, ...d.settings, apiKey, serverUrl, accessCode, cloudEars, cloudVoice, paidAI });
   await tx('readwrite', (s) => {
     s.clear();
     s.put(settings, 'settings');

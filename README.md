@@ -102,7 +102,7 @@ O plano gratuito tem um limite mensal, e as vozes da biblioteca não funcionam n
 
 ### Opcional: IA paga
 
-Quem tiver créditos na [Anthropic](https://platform.claude.com) pode cadastrar `ANTHROPIC_API_KEY` como **Secret** e escolher um Claude nas configurações. Ele pesquisa na internet.
+Quem tiver créditos na [Anthropic](https://platform.claude.com) pode cadastrar `ANTHROPIC_API_KEY` como **Secret** e, depois de tocar em **Conectar**, escolher um Claude nas configurações. Ele pesquisa na internet. Sem essa chave, a opção nem aparece e o JARVIS usa sempre a IA gratuita.
 
 ### Se algo não funcionar
 

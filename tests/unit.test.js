@@ -154,3 +154,11 @@ test('palavra de ativação', () => {
   assert.equal(wakeCommand('Que horas são agora, Jarvis?'), 'Que horas são agora');
   for (const t of ['', 'Que horas são?', 'O jardim é bonito', 'Eu já vi isso', 'Já visitei', 'Chaves', 'serviço', 'Obrigado.']) assert.equal(wakeCommand(t), null, t);
 });
+
+test('IA paga gravada só vale se o servidor tiver chave', () => {
+  const s = { ...DEFAULT_SETTINGS, brain: 'claude-opus-5-6', serverUrl: 'https://a.workers.dev', accessCode: 'c' };
+  assert.equal(withDefaults(s).brain, 'gratis');
+  assert.equal(withDefaults({ ...s, apiKey: 'antiga' }).brain, 'gratis');
+  assert.equal(withDefaults({ ...s, paidAI: true }).brain, 'claude-opus-5-6');
+  assert.deepEqual([withDefaults(s).serverUrl, withDefaults(s).accessCode], ['https://a.workers.dev', 'c']);
+});

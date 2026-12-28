@@ -36,7 +36,8 @@ const needKey = (env, name) => {
 
 /** A chave só sai daqui para o serviço dono dela. O corpo passa direto, sem ser guardado. */
 async function chat(request, env, url) {
-  const headers = new Headers({ authorization: `Bearer ${needKey(env, 'ANTHROPIC_API_KEY')}`, 'content-type': 'application/json' });
+  if (!env.ANTHROPIC_API_KEY) throw new Fail(424, 'jarvis_config', 'Este servidor usa a IA gratuita da Cloudflare. Feche o JARVIS por completo e abra de novo para atualizá-lo.');
+  const headers = new Headers({ authorization: `Bearer ${env.ANTHROPIC_API_KEY.trim()}`, 'content-type': 'application/json' });
   for (const h of ['anthropic-version', 'anthropic-beta', 'accept']) if (request.headers.has(h)) headers.set(h, request.headers.get(h));
   const r = await fetch(`https://api.anthropic.com/v1/messages${url.search}`, { method: 'POST', headers, body: request.body, signal: request.signal, duplex: 'half' });
   if (r.status === 401) throw new Fail(424, 'jarvis_config', 'A Anthropic não aceitou a chave ANTHROPIC_API_KEY cadastrada no servidor.');

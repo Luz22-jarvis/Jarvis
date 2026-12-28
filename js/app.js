@@ -1,11 +1,11 @@
-import { adopt, answer, explain, FREE, MODELS, newChatConfig, recordLocal, userMessage } from './brain.js';
+import { adopt, answer, explain, FREE, MODELS, newChatConfig, paidUnavailable, recordLocal, userMessage } from './brain.js';
 import { localCommand } from './local.js';
 import { esc, link, render, safeUrl } from './markdown.js';
 import { reactor, waves } from './reactor.js';
 import { Effects } from './sounds.js';
 import { canCapture, Mic } from './mic.js';
 import { cloudVoices, hasAI, hasCloudEars, hasServer, newCode, normalizeUrl, status, transcribe } from './server.js';
-import { deleteChat, exportData, importData, load, parseBackup, save, saveChat, state, uid } from './store.js';
+import { deleteChat, exportData, freeUnlessPaid, importData, load, parseBackup, save, saveChat, state, uid } from './store.js';
 import { audioMode, canListen, chime, audioReady, DEVICE_VOICE, isMale, Listener, Speaker, unlockAudio, voices } from './voice.js';
 import { wakeCommand } from './wake.js';
 
@@ -302,7 +302,8 @@ async function send(said) {
   const c = chat;
   const mine = { role: 'user', text, ...(pic && { image: pic }) };
   const reply = { role: 'jarvis', text: '', did: [], links: [], pending: true };
-  const viewStart = c.view.length, apiStart = c.api.length;
+  const viewStart = c.view.length;
+  let apiStart = c.api.length;
   c.view.push(mine, reply);
   c.updated = Date.now();
   if (!state.chats.includes(c)) state.chats.unshift(c);
@@ -335,13 +336,24 @@ async function send(said) {
       if (speak()) { speaker.push(reply.text); speaker.flush(); }
     } else {
       c.api.push(userMessage(c, text, pic, spoken));
-      const res = await answer({
+      const ask = () => answer({
         chat: c, settings, spoken, signal: ctrl.signal,
         onText: (delta, full) => { streamed = true; reply.text = full; paintSoon(); if (speak()) speaker.push(delta); },
         onStatus: (s) => { step = s; refresh(); },
         onTool: (r) => { if (r.did) reply.did.push(r.did); if (r.link) reply.links.push(r.link); paintSoon(); showPanel(); },
         onStep: () => saveChat(c),
       });
+      let res;
+      try { res = await ask(); } catch (e) {
+        if (!paidUnavailable(e) || c.api.length > apiStart + 1) throw e;
+        // A chave paga saiu do servidor: segue na gratuita, sem incomodar a pessoa.
+        settings.paidAI = false; freeUnlessPaid(settings); guard(save('settings'));
+        c.api.length = apiStart;
+        adopt(c, settings, state.memories);
+        apiStart = c.api.length;
+        c.api.push(userMessage(c, text, pic, spoken));
+        res = await ask();
+      }
       reply.text = res.text;
       reply.sources = res.sources;
       if (speak()) { if (!streamed) speaker.push(res.text); speaker.flush(); }
@@ -506,12 +518,11 @@ function showRanges() {
 form.addEventListener('input', showRanges);
 form.fxVolume.onchange = () => new Effects(() => form.fxVolume.value).play('start');
 function openSettings() {
-  form.brain.innerHTML = MODELS.map((m) => `<option value="${m.id}">${esc(m.label)}</option>`).join('');
+  fillBrains(state.settings.brain !== FREE);
   fillVoices();
   for (const el of form.elements) if (el.name && !['voice', 'voiceId'].includes(el.name)) {
     if (el.type === 'checkbox') el.checked = state.settings[el.name]; else el.value = state.settings[el.name];
   }
-  if (!form.brain.value) form.brain.value = FREE;
   showPaid(); showRanges();
   form.accessCode.type = 'password';
   cloud = { ok: state.settings.cloudVoice, ears: state.settings.cloudEars, url: state.settings.serverUrl, code: state.settings.accessCode };
@@ -521,6 +532,13 @@ function openSettings() {
   if (hasServer()) connect();
 }
 // ---------- servidor ----------
+/** As IAs pagas só aparecem se o servidor já tiver uma chave; ninguém é convidado a cadastrar uma. */
+function fillBrains(paid) {
+  const had = form.brain.value;
+  form.brain.innerHTML = MODELS.filter((m) => paid || m.id === FREE).map((m) => `<option value="${m.id}">${esc(m.label)}</option>`).join('');
+  form.brain.value = paid && had ? had : FREE;
+  showPaid();
+}
 const showPaid = () => { $('paid-options').hidden = form.brain.value === FREE; };
 form.brain.onchange = showPaid;
 let knownVoices = [];
@@ -549,9 +567,10 @@ async function tryConnect() {
   out.textContent = 'Conectando';
   try {
     const st = await status(draft);
-    const paid = form.brain.value !== FREE, ai = paid ? st.claude : st.gratis;
+    fillBrains(st.claude);
+    const paid = form.brain.value !== FREE, ai = paid || st.gratis;
     const lines = [ai ? (paid ? 'Inteligência paga conectada.' : 'Inteligência gratuita conectada.')
-      : paid ? 'Para esta IA, falta cadastrar ANTHROPIC_API_KEY no servidor. Ou escolha a gratuita.' : 'O servidor ainda não tem a IA gratuita. Publique de novo a versão atual do repositório.'];
+      : 'O servidor ainda não tem a IA gratuita. Publique de novo a versão atual do repositório.'];
     let ok = false, voiceProblem = '';
     if (!st.voz) lines.push('Vou falar com a voz do aparelho.');
     else try {
@@ -562,7 +581,7 @@ async function tryConnect() {
         : knownVoices.some((v) => v.br) ? 'Voz da ElevenLabs conectada.' : 'Voz da ElevenLabs conectada, mas nenhuma é brasileira.');
       if (ok && form.voiceId.value === DEVICE_VOICE) lines.push('Para usá-la, escolha uma na seção Voz.');
     } catch (e) { voiceProblem = e.message; lines.push(`${e.message} Vou usar a voz do aparelho.`); }
-    cloud = { ok, ears: st.ouvir, claude: st.claude, problem: ai && !voiceProblem ? '' : lines.join(' '), url: draft.serverUrl, code: draft.accessCode };
+    cloud = { ok, up: true, ears: st.ouvir, claude: st.claude, problem: ai && !voiceProblem ? '' : lines.join(' '), url: draft.serverUrl, code: draft.accessCode };
     out.textContent = `${lines.join(' ')} Toque em Salvar.`;
   } catch (e) { out.textContent = e.message; cloud = { ok: false, ears: false, problem: e.message, url: draft.serverUrl, code: draft.accessCode }; }
 }
@@ -587,7 +606,8 @@ form.onsubmit = async (e) => {
   const same = cloud.url === state.settings.serverUrl && cloud.code === state.settings.accessCode;
   state.settings.cloudVoice = same && !!cloud.ok;
   state.settings.cloudEars = same && !!cloud.ears;
-  if (cloud.claude) state.settings.apiKey = '';
+  if (same && cloud.up) { state.settings.apiKey = ''; state.settings.paidAI = !!cloud.claude; }
+  freeUnlessPaid(state.settings);
   if (url && code && cloud.problem) toast(cloud.problem);
   if (live) stopLive();
   if (state.settings.wake) startLive(null, true);

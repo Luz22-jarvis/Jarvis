@@ -102,3 +102,11 @@ test('informa se a IA gratuita está disponível', async () => {
   assert.equal(await home(free), 'Servidor do JARVIS no ar. IA gratuita: ligada.');
   assert.match(await home(ENV), /sem o binding AI/);
 });
+
+test('sem chave paga, o servidor nunca chama a Anthropic nem pede uma chave', async (t) => {
+  const calls = mock(t, () => { throw new Error('não deveria chamar'); });
+  const r = await ask('/v1/messages', { method: 'POST', body: '{}', env: { ALLOWED_ORIGIN: SITE, CODIGO_ACESSO: CODE, AI: {} } });
+  assert.equal(r.status, 424);
+  assert.doesNotMatch((await r.json()).error.message, /anthropic|chave/i);
+  assert.equal(calls.length, 0);
+});

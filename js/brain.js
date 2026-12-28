@@ -82,6 +82,9 @@ export function echoable(content) {
 
 export class BrainError extends Error {}
 
+/** A IA paga não está disponível no servidor (sem chave ou chave recusada). */
+export const paidUnavailable = (e) => e?.error?.error?.type === 'jarvis_config';
+
 export function explain(e) {
   if (e instanceof BrainError || e instanceof ServerError) return e.message;
   // Avisos do nosso servidor já vêm prontos para mostrar.
