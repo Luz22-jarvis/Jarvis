@@ -40,8 +40,10 @@ async function add(key, item) {
 
 const WMO = { 0: 'céu limpo', 1: 'quase limpo', 2: 'parcialmente nublado', 3: 'nublado', 45: 'neblina', 48: 'neblina com geada', 51: 'garoa fraca', 53: 'garoa', 55: 'garoa forte', 56: 'garoa congelante', 57: 'garoa congelante', 61: 'chuva fraca', 63: 'chuva', 65: 'chuva forte', 66: 'chuva congelante', 67: 'chuva congelante', 71: 'neve fraca', 73: 'neve', 75: 'neve forte', 77: 'neve', 80: 'pancadas de chuva fracas', 81: 'pancadas de chuva', 82: 'pancadas de chuva fortes', 85: 'pancadas de neve', 86: 'pancadas de neve', 95: 'trovoadas', 96: 'trovoadas com granizo', 99: 'trovoadas com granizo' };
 async function getJson(url) {
+  const get = () => fetch(url, { signal: AbortSignal.timeout(12000) });
   let r;
-  try { r = await fetch(url, { signal: AbortSignal.timeout(12000) }); } catch { throw new Error('Não consegui acessar o serviço de previsão do tempo.'); }
+  // Uma queda de conexão costuma ser passageira: tenta mais uma vez antes de desistir.
+  try { r = await get().catch(get); } catch { throw new Error('Não consegui acessar o serviço de previsão do tempo.'); }
   if (!r.ok) throw new Error('O serviço de previsão do tempo não respondeu.');
   return r.json();
 }

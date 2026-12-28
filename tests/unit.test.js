@@ -56,6 +56,20 @@ test('backup não leva a chave e volta igual', async () => {
   assert.throws(() => parseBackup('x'));
 });
 
+test('previsão usa os endereços certos e tenta de novo se a conexão cair', async (t) => {
+  const urls = [];
+  t.mock.method(globalThis, 'fetch', async (u) => {
+    urls.push(u);
+    if (urls.length === 1) throw new TypeError('queda');
+    return Response.json(u.includes('geocoding') ? { results: [{ name: 'Recife', latitude: -8, longitude: -35 }] }
+      : { current: { temperature_2m: 29, weather_code: 0 }, daily: { time: ['2026-12-28'], weather_code: [0], temperature_2m_min: [24], temperature_2m_max: [31], precipitation_probability_max: [20] } });
+  });
+  assert.match((await localCommand('previsão do tempo em Recife')).text, /Recife: 29 °C, céu limpo/);
+  assert.equal(urls.length, 3);
+  assert.ok(urls[1].startsWith('https://geocoding-api.open-meteo.com/v1/search?'));
+  assert.ok(urls[2].startsWith('https://api.open-meteo.com/v1/forecast?'));
+});
+
 // Cliente falso: devolve respostas prontas e guarda o que foi enviado.
 function fake(...replies) {
   const sent = [];
