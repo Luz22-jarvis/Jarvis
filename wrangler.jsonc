@@ -1,0 +1,16 @@
+{
+  // Servidor seguro do JARVIS (Cloudflare Workers). As chaves NÃO ficam aqui:
+  // cadastre-as em Settings > Variables and Secrets, no painel da Cloudflare.
+  "name": "jarvis",
+  "main": "worker/index.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "keep_vars": true,
+  "vars": {
+    // Só páginas deste endereço podem usar o servidor pelo navegador.
+    "ALLOWED_ORIGIN": "https://luz22-jarvis.github.io"
+  },
+  "ratelimits": [
+    { "name": "LIMITE", "namespace_id": "2201", "simple": { "limit": 120, "period": 60 } }
+  ]
+}

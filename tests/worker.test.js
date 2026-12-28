@@ -1,0 +1,61 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import worker from '../worker/index.js';
+
+const SITE = 'https://luz22-jarvis.github.io', CODE = 'codigo-de-teste-1234';
+const ENV = { ALLOWED_ORIGIN: SITE, CODIGO_ACESSO: CODE, ANTHROPIC_API_KEY: 'chave-ia', ELEVENLABS_API_KEY: 'chave-voz' };
+const ask = (path, { method = 'GET', body, headers = {}, code = CODE, origin = SITE, env = ENV } = {}) =>
+  worker.fetch(new Request(`https://jarvis.x.workers.dev${path}`, { method, body, headers: { ...(origin && { origin }), ...(code && { authorization: `Bearer ${code}` }), ...headers } }), env);
+const mock = (t, fn) => { const calls = []; t.mock.method(globalThis, 'fetch', async (url, init) => { calls.push({ url: String(url), init }); return fn(calls.length); }); return calls; };
+const type = async (r) => (await r.json()).error.type;
+
+test('só entra com o código certo e pelo site certo', async (t) => {
+  const calls = mock(t, () => { throw new Error('não deveria chamar'); });
+  for (const code of ['', 'errado', `${CODE}x`]) { const r = await ask('/v1/messages', { method: 'POST', body: '{}', code }); assert.equal(r.status, 401); assert.equal(await type(r), 'jarvis_codigo'); }
+  assert.equal((await ask('/status', { origin: 'https://mal.com' })).status, 403);
+  assert.equal((await ask('/status', { env: { ...ENV, CODIGO_ACESSO: undefined } })).status, 503);
+  assert.equal((await ask('/status', { env: { ...ENV, CODIGO_ACESSO: 'curto' }, code: 'curto' })).status, 503);
+  assert.equal((await ask('/status', { env: { ...ENV, LIMITE: { limit: async () => ({ success: false }) } } })).status, 429);
+  assert.equal((await ask('/outra')).status, 404);
+  assert.equal(calls.length, 0);
+  const ok = await ask('/status');
+  assert.deepEqual(await ok.json(), { ia: true, voz: true });
+  assert.equal(ok.headers.get('access-control-allow-origin'), SITE);
+});
+test('CORS antes do pedido', async () => {
+  const r = await ask('/v1/messages', { method: 'OPTIONS', code: '', headers: { 'access-control-request-headers': 'authorization,anthropic-beta' } });
+  assert.equal(r.status, 204);
+  assert.equal(r.headers.get('access-control-allow-headers'), 'authorization,anthropic-beta');
+});
+test('IA: troca o código pela chave e não a devolve', async (t) => {
+  const calls = mock(t, (n) => (n === 1 ? new Response('event: x\n\n', { headers: { 'content-type': 'text/event-stream', 'x-interno': '1' } }) : new Response('{}', { status: 401 })));
+  const r = await ask('/v1/messages?beta=true', { method: 'POST', body: '{"a":1}', headers: { 'anthropic-version': 'v', 'anthropic-beta': 'b', cookie: 'x=1' } });
+  assert.equal(await r.text(), 'event: x\n\n');
+  assert.equal(r.headers.get('x-interno'), null);
+  const { url, init } = calls[0], sent = Object.fromEntries(init.headers);
+  assert.equal(url, 'https://api.anthropic.com/v1/messages?beta=true');
+  assert.deepEqual(sent, { authorization: 'Bearer chave-ia', 'content-type': 'application/json', 'anthropic-version': 'v', 'anthropic-beta': 'b' });
+  assert.equal(await new Response(init.body).text(), '{"a":1}');
+  const bad = await ask('/v1/messages', { method: 'POST', body: '{}' });
+  assert.equal(bad.status, 424);
+  assert.equal(await type(bad), 'jarvis_config');
+});
+test('falar e ouvir', async (t) => {
+  const calls = mock(t, (n) => [new Response('mp3'), Response.json({ text: ' olá ' }), new Response('{"detail":{"status":"quota_exceeded"}}', { status: 401 })][n - 1]);
+  const say = (b) => ask('/falar', { method: 'POST', body: JSON.stringify(b) });
+  assert.equal((await say({ text: 'oi', voice: '../../v1/user' })).status, 400);
+  assert.equal((await say({ text: 'x'.repeat(1001), voice: 'abcdefgh1234' })).status, 400);
+  assert.equal(calls.length, 0);
+  assert.equal(await (await say({ text: 'oi', voice: 'abcdefgh1234', speed: 9 })).text(), 'mp3');
+  assert.equal(calls[0].url, 'https://api.elevenlabs.io/v1/text-to-speech/abcdefgh1234/stream?output_format=mp3_44100_64');
+  assert.equal(calls[0].init.headers['xi-api-key'], 'chave-voz');
+  const body = JSON.parse(calls[0].init.body);
+  assert.deepEqual([body.model_id, body.language_code, body.voice_settings.speed], ['eleven_flash_v2_5', 'pt', 1.2]);
+  assert.deepEqual(await (await ask('/ouvir', { method: 'POST', body: new Uint8Array(32000) })).json(), { text: 'olá' });
+  const form = calls[1].init.body;
+  assert.deepEqual([form.get('model_id'), form.get('file_format'), form.get('language_code'), form.get('file').size], ['scribe_v2', 'pcm_s16le_16', 'pt', 32000]);
+  assert.equal((await ask('/ouvir', { method: 'POST', body: new Uint8Array(100) })).status, 400);
+  const q = await say({ text: 'oi', voice: 'abcdefgh1234' });
+  assert.equal(q.status, 424);
+  assert.match((await q.json()).error.message, /créditos/);
+});

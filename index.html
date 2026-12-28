@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self' https://api.anthropic.com https://api.open-meteo.com https://geocoding-api.open-meteo.com; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self' https://*.workers.dev https://api.anthropic.com https://api.open-meteo.com https://geocoding-api.open-meteo.com; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="theme-color" content="#07111b">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -20,7 +20,7 @@
   <header class="top">
     <button id="btn-panel" class="icon-btn" aria-label="Abrir painel" aria-expanded="false" aria-controls="panel">
       <svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10"/></svg></button>
-    <div class="brand"><strong>JARVIS</strong><span id="status" role="status">Pronto</span></div>
+    <div class="brand"><strong>JARVIS</strong><span id="status">Pronto</span></div>
     <time id="clock"></time>
     <button id="btn-voice" class="icon-btn" aria-pressed="false" aria-label="Respostas em voz alta">
       <svg viewBox="0 0 24 24"><path d="M4 10v4h4l5 4V6l-5 4z"/><path class="waves" d="M16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/><path class="mute" d="M17 10l4 4M21 10l-4 4"/></svg></button>
@@ -47,13 +47,20 @@
   <div id="scrim" hidden></div>
 
   <main id="main">
-    <div id="hero">
-      <canvas id="reactor" width="640" height="640" aria-hidden="true"></canvas>
-      <h1 id="greeting"></h1>
-      <p id="hero-sub"></p>
-      <div id="suggestions"></div>
+    <div id="stage">
+      <button id="core" type="button" aria-label="Interromper a fala"><canvas id="reactor" width="640" height="640" aria-hidden="true"></canvas></button>
+      <p id="caption" role="status"></p>
+      <button id="btn-live" type="button" aria-pressed="false">
+        <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/><path class="slash" d="M4 4l16 16"/></svg><span>Ativar microfone</span></button>
     </div>
-    <div id="chat" aria-live="polite"></div>
+    <div id="scroll">
+      <div id="hero">
+        <h1 id="greeting"></h1>
+        <p id="hero-sub"></p>
+        <div id="suggestions"></div>
+      </div>
+      <div id="chat" aria-live="polite"></div>
+    </div>
   </main>
 
   <footer class="composer">
@@ -63,7 +70,7 @@
         <svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg></button>
       <input id="file" type="file" accept="image/*" hidden>
       <textarea id="input" rows="1" placeholder="Fale com o JARVIS" aria-label="Mensagem" enterkeyhint="send"></textarea>
-      <button id="btn-mic" type="button" class="icon-btn" aria-label="Falar">
+      <button id="btn-mic" type="button" class="icon-btn" aria-label="Ativar microfone" aria-pressed="false">
         <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
       <button id="btn-send" class="send" aria-label="Enviar">
         <svg viewBox="0 0 24 24"><path class="arrow" d="M12 19V5M6 11l6-6 6 6"/><rect class="square" x="7" y="7" width="10" height="10" rx="1.5"/></svg></button>
@@ -77,10 +84,15 @@
     <label>Como devo chamar você?<input name="userName" maxlength="60"></label>
     <label>Sua cidade (para a previsão do tempo)<input name="city" maxlength="80"></label>
     <fieldset>
+      <legend>Servidor seguro</legend>
+      <p class="hint">O servidor guarda as chaves da Anthropic e da ElevenLabs. Aqui você informa só o endereço dele e o seu código de acesso. O passo a passo está no <a href="https://github.com/Luz22-jarvis/Jarvis/blob/claude/sharp-volta-8khlmm/README.md#conversar-por-voz" target="_blank" rel="noopener noreferrer">guia</a>.</p>
+      <label>Endereço do servidor<input name="serverUrl" inputmode="url" placeholder="https://jarvis.seu-nome.workers.dev" autocapitalize="off" autocorrect="off" spellcheck="false"></label>
+      <label>Código de acesso<input name="accessCode" type="password" autocapitalize="off" autocorrect="off" spellcheck="false"></label>
+      <div class="row"><button type="button" id="btn-code">Gerar código</button><button type="button" id="btn-connect">Conectar</button></div>
+      <p id="server-result" class="hint" role="status"></p>
+    </fieldset>
+    <fieldset>
       <legend>Inteligência</legend>
-      <label>Chave da API da Anthropic
-        <input name="apiKey" type="password" placeholder="sk-ant-..." autocapitalize="off" autocorrect="off" spellcheck="false"></label>
-      <p class="hint">Crie a chave em <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener noreferrer">platform.claude.com</a>. O uso é pago à parte. A chave fica só neste aparelho e é enviada apenas à Anthropic.</p>
       <label>Modelo<select name="model"></select></label>
       <label>Profundidade do raciocínio<select name="effort">
         <option value="low">Rápido</option><option value="medium">Equilibrado</option><option value="high">Mais cuidadoso</option></select></label>
@@ -89,16 +101,17 @@
     </fieldset>
     <fieldset>
       <legend>Voz</legend>
-      <label>Voz<select name="voice"></select></label>
-      <label>Velocidade<input type="range" name="rate" min="0.7" max="1.5" step="0.05"></label>
-      <label class="check"><input type="checkbox" name="handsFree"> Conversa contínua: voltar a ouvir depois de responder</label>
+      <label>Voz da ElevenLabs<select name="voiceId"></select></label>
+      <label>Voz reserva, do aparelho<select name="voice"></select></label>
+      <label>Velocidade<input type="range" name="rate" min="0.7" max="1.2" step="0.05"></label>
+      <label class="check"><input type="checkbox" name="continuous"> Conversa contínua: voltar a ouvir depois de responder</label>
       <button type="button" id="btn-test-voice">Testar voz</button>
     </fieldset>
     <fieldset>
       <legend>Seus dados</legend>
       <div class="row"><button type="button" id="btn-export">Salvar backup</button><button type="button" id="btn-import">Restaurar backup</button></div>
       <input id="import-file" type="file" accept="application/json,.json" hidden>
-      <p class="hint">O backup não inclui a chave da API.</p>
+      <p class="hint">O backup não inclui o endereço do servidor nem o código de acesso.</p>
     </fieldset>
     <div class="row end"><button type="button" id="btn-cancel">Cancelar</button><button class="primary">Salvar</button></div>
   </form>

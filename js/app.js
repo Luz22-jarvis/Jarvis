@@ -2,8 +2,10 @@ import { answer, explain, MODELS, newChatConfig, userContent } from './brain.js'
 import { localCommand } from './local.js';
 import { esc, link, render, safeUrl } from './markdown.js';
 import { reactor } from './reactor.js';
+import { canCapture, Mic } from './mic.js';
+import { cloudVoices, hasAI, hasCloudVoice, hasServer, newCode, normalizeUrl, status, transcribe } from './server.js';
 import { deleteChat, exportData, importData, load, parseBackup, save, saveChat, state, uid } from './store.js';
-import { canListen, chime, Listener, Speaker, unlockAudio, voices } from './voice.js';
+import { audioMode, canListen, chime, Listener, Speaker, unlockAudio, voices } from './voice.js';
 
 const $ = (id) => document.getElementById(id);
 const body = document.body;
@@ -11,17 +13,25 @@ let chat = null;      // conversa aberta (só é salva quando recebe a primeira 
 let image = null;     // foto anexada, como data URL
 let running = null;   // AbortController da resposta em andamento
 let tab = 'tasks';
-let byVoice = false;  // a última mensagem foi falada?
 let step = '';
 
 // ---------- estado e avisos ----------
-const mode = () => (listener.active ? 'listening' : running ? 'thinking' : speaker.speaking ? 'speaking' : 'idle');
+const mode = () => (transcribing || running && !speaker.speaking ? 'thinking' : speaker.speaking ? 'speaking'
+  : listener.active || mic.talking ? 'listening' : live ? 'ready' : 'idle');
+const CAPTION = { ready: 'Estou ouvindo. Pode falar.', listening: 'Ouvindo você', speaking: 'Toque no núcleo para interromper', idle: '' };
 function refresh() {
+  const m = mode();
   body.classList.toggle('busy', !!running);
-  body.classList.toggle('listening', listener.active);
+  body.classList.toggle('live', live);
+  body.classList.toggle('speaking', m === 'speaking');
+  $('core').setAttribute('aria-label', m === 'speaking' ? 'Interromper a fala' : live ? 'Desativar microfone' : 'Ativar microfone');
   $('btn-send').setAttribute('aria-label', running ? 'Parar resposta' : 'Enviar');
-  $('btn-mic').setAttribute('aria-label', listener.active ? 'Terminar de falar' : 'Falar');
-  $('status').textContent = { idle: 'Pronto', listening: 'Ouvindo', thinking: step || 'Pensando', speaking: 'Falando' }[mode()];
+  for (const b of [$('btn-mic'), $('btn-live')]) b.setAttribute('aria-pressed', live);
+  $('btn-mic').setAttribute('aria-label', live ? 'Desativar microfone' : 'Ativar microfone');
+  $('btn-live').querySelector('span').textContent = live ? 'Desativar microfone' : 'Ativar microfone';
+  const doing = transcribing ? 'Entendendo' : step || 'Pensando';
+  $('caption').textContent = m === 'thinking' ? doing : CAPTION[m];
+  $('status').textContent = { idle: 'Pronto', ready: 'Ouvindo', listening: 'Ouvindo', thinking: doing, speaking: 'Falando' }[m];
 }
 let toastTimer;
 function toast(text) {
@@ -33,22 +43,97 @@ function toast(text) {
 const guard = (p) => p.catch((e) => { console.error(e); toast('Não consegui salvar neste aparelho. Verifique o espaço livre.'); });
 
 // ---------- voz ----------
-let relisten = false;
-const speaker = new Speaker(() => {
-  refresh();
-  if (relisten && !speaker.speaking && !running) { relisten = false; listener.start(); refresh(); }
+let live = false;          // microfone ativado pela pessoa
+let transcribing = null;   // AbortController da transcrição em andamento
+let resumeTimer = 0;
+let wakeLock = null;
+
+const speaker = new Speaker({
+  onChange: () => { if (speaker.speaking) hush(); else hear(); refresh(); },
+  onError: (e) => toast(`${e.message} Usando a voz do aparelho.`),
 });
-const listener = new Listener({
-  onText: (t) => { $('input').value = t; grow(); },
-  onEnd: (t) => { refresh(); if (t) { byVoice = true; send(); } },
-  onError: (e) => {
+/** Com o servidor: gravação própria e transcrição da ElevenLabs. */
+const mic = new Mic({
+  onSpeech: refresh,
+  onLost: () => stopLive('O iPad interrompeu o microfone. Toque para ativar de novo.'),
+  onUtterance: async (pcm) => {
+    const ctrl = (transcribing = new AbortController());
     refresh();
-    toast(e === 'not-allowed' || e === 'service-not-allowed'
-      ? 'O microfone está bloqueado. Libere-o nos Ajustes do Safari ou use o ditado do teclado.'
-      : 'Não consegui ouvir. Tente de novo ou use o ditado do teclado.');
+    let text = '';
+    try { text = await transcribe(pcm, ctrl.signal); } catch (e) { if (!ctrl.signal.aborted) toast(e.message); }
+    if (ctrl.signal.aborted) return;
+    transcribing = null;
+    heard(text);
   },
 });
+/** Sem o servidor: reconhecimento do próprio navegador. */
+let refused = 0;
+const listener = new Listener({
+  onText: (t) => { $('caption').textContent = t; },
+  onEnd: (t) => { refused = 0; if (live) heard(t); refresh(); },
+  onError: (e) => {
+    if (e === 'network' && ++refused < 3) return;
+    stopLive(e === 'not-allowed' || e === 'service-not-allowed'
+      ? 'O microfone está bloqueado. Libere-o nos Ajustes do Safari para este site.'
+      : 'Não consegui ouvir por aqui. Conecte o servidor nas configurações ou use o ditado do teclado.');
+  },
+});
+
+function heard(text) {
+  if (!live) return;
+  if (!/[\p{L}\p{N}]/u.test(text)) { hear(); refresh(); return; }
+  if (/^(jarvis[, ]+)?(pare de (me )?ouvir|(desativ|deslig)(ar|ue|a|ue) o microfone|encerr(ar|e|a) (a )?conversa)[.!]?$/i.test(text.trim())) {
+    stopLive();
+    if (state.settings.speak) speaker.say('Microfone desativado.');
+    return;
+  }
+  send(text);
+}
+/** Volta a ouvir quando ninguém está falando nem pensando. A pausa evita captar o fim da própria voz. */
+function hear() {
+  clearTimeout(resumeTimer);
+  if (!live) return;
+  resumeTimer = setTimeout(() => {
+    if (!live || running || transcribing || speaker.speaking) return;
+    if (mic.open) mic.resume(); else listener.start();
+    refresh();
+  }, 350);
+}
+function hush() { clearTimeout(resumeTimer); mic.pause(); listener.cancel(); }
+
+async function startLive() {
+  if (live) return;
+  const cloud = hasCloudVoice() && canCapture;
+  if (!cloud && !canListen) { toast('Conecte o servidor nas configurações para falar comigo, ou use o ditado do teclado.'); return; }
+  live = true;
+  speaker.stop();
+  audioMode(true);
+  refresh();
+  if (cloud) {
+    try { await mic.start(); } catch (e) {
+      console.error(e);
+      stopLive(e.name === 'NotAllowedError' ? 'O microfone está bloqueado. Libere-o nos Ajustes do Safari para este site.' : 'Não consegui abrir o microfone.');
+      return;
+    }
+    if (!live) { mic.stop(); return; } // desativado enquanto o iPad pedia permissão
+  } else if (!running) listener.start(); // o Safari exige que comece dentro do toque
+  hear();
+  try { wakeLock = await navigator.wakeLock?.request('screen'); if (!live) wakeLock?.release(); } catch { /* a tela pode apagar */ }
+}
+function stopLive(message) {
+  live = false;
+  clearTimeout(resumeTimer);
+  transcribing?.abort(); transcribing = null;
+  mic.stop(); listener.cancel();
+  audioMode(false);
+  wakeLock?.release().catch(() => {}); wakeLock = null;
+  if (message) toast(message);
+  refresh();
+}
+const toggleLive = () => (live ? stopLive() : startLive());
 document.addEventListener('pointerdown', () => { unlockAudio(); if (state.settings.speak) speaker.unlock(); });
+// O iPad corta o microfone de apps em segundo plano; melhor desligar de forma clara.
+document.addEventListener('visibilitychange', () => { if (document.hidden && live) stopLive(); });
 
 // ---------- conversa ----------
 function bubble(v) {
@@ -70,15 +155,15 @@ function bubble(v) {
 function showChat() {
   body.classList.toggle('chatting', !!chat?.view.length);
   $('chat').replaceChildren(...(chat?.view ?? []).map(bubble));
-  $('main').scrollTop = $('main').scrollHeight;
+  $('scroll').scrollTop = $('scroll').scrollHeight;
   showHero();
 }
 function showHero() {
-  const h = new Date().getHours(), { userName, apiKey } = state.settings;
+  const h = new Date().getHours(), { userName } = state.settings, ai = hasAI();
   $('greeting').textContent = `${h < 5 || h >= 18 ? 'Boa noite' : h < 12 ? 'Bom dia' : 'Boa tarde'}${userName ? `, ${userName}` : ''}.`;
-  $('hero-sub').textContent = apiKey ? 'Como posso ajudar?'
-    : 'Por enquanto entendo só comandos simples. Para conversar comigo de verdade, adicione sua chave da API nas configurações.';
-  const ideas = apiKey ? ['Quais são as notícias de hoje?', 'Planeje o meu dia', 'Como está o tempo?']
+  $('hero-sub').textContent = ai ? 'Como posso ajudar?'
+    : 'Por enquanto entendo só comandos simples. Para conversar comigo de verdade, conecte o servidor nas configurações.';
+  const ideas = ai ? ['Quais são as notícias de hoje?', 'Planeje o meu dia', 'Como está o tempo?']
     : ['Que horas são?', 'Nova tarefa: comprar café', 'Timer de 5 minutos', 'Quanto é 15% * 240'];
   $('suggestions').replaceChildren(...ideas.map((t) => {
     const b = document.createElement('button');
@@ -89,21 +174,22 @@ function showHero() {
 }
 function openChat(c) {
   if (running) { toast('Espere a resposta terminar ou toque em parar.'); return; }
-  speaker.stop(); relisten = false;
+  speaker.stop();
   chat = c;
   showChat(); showPanel(); openPanel(false);
 }
 
-async function send() {
+/** Envia o que foi falado (parâmetro) ou o que está no campo de texto. */
+async function send(said) {
   if (running) return;
-  const text = $('input').value.trim(), pic = image;
+  const spoken = typeof said === 'string';
+  const text = (spoken ? said : $('input').value).trim(), pic = image;
   if (!text && !pic) return;
-  listener.cancel(); speaker.stop(); relisten = false;
+  transcribing?.abort(); transcribing = null;
   $('toast').hidden = true;
-  $('input').value = ''; setImage(null); grow();
+  if (!spoken) { $('input').value = ''; grow(); }
+  setImage(null);
   const { settings } = state;
-  const spoken = byVoice;
-  byVoice = false;
 
   if (!chat) chat = { id: uid(), title: (text || 'Foto').slice(0, 60), ...newChatConfig(settings, state.memories), api: [], view: [] };
   const c = chat;
@@ -118,9 +204,10 @@ async function send() {
 
   const ctrl = (running = new AbortController());
   step = 'Pensando';
+  speaker.stop(); hush();
   refresh();
   const paint = () => {
-    const box = $('main'), atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 90;
+    const box = $('scroll'), atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 90;
     $('chat').lastElementChild?.replaceWith(bubble(reply));
     if (atEnd) box.scrollTop = box.scrollHeight;
   };
@@ -129,19 +216,19 @@ async function send() {
   const speak = () => state.settings.speak;
 
   try {
-    if (!settings.apiKey || !navigator.onLine) {
+    if (!hasAI() || !navigator.onLine) {
       const r = pic ? null : await localCommand(text);
-      reply.text = r?.text ?? (settings.apiKey
+      reply.text = r?.text ?? (hasAI()
         ? 'Estou sem internet. Agora só consigo ver horas e data, fazer contas e cuidar de tarefas, notas e timers.'
-        : 'Ainda não consigo responder a isso. Adicione sua chave da API nas configurações para eu poder conversar.');
+        : 'Ainda não consigo responder a isso. Conecte o servidor nas configurações para eu poder conversar.');
       if (r?.did) reply.did.push(r.did);
       // Mantém a IA a par do que foi dito quando ela voltar a responder.
       if (r) c.api.push({ role: 'user', content: userContent(text) }, { role: 'assistant', content: [{ type: 'text', text: reply.text }] });
       if (speak()) { speaker.push(reply.text); speaker.flush(); }
     } else {
-      c.api.push({ role: 'user', content: userContent(text, pic) });
+      c.api.push({ role: 'user', content: userContent(text, pic, spoken) });
       const res = await answer({
-        chat: c, settings, signal: ctrl.signal,
+        chat: c, settings, spoken, signal: ctrl.signal,
         onText: (delta, full) => { reply.text = full; paintSoon(); if (speak()) speaker.push(delta); },
         onStatus: (s) => { step = s; refresh(); },
         onTool: (r) => { if (r.did) reply.did.push(r.did); if (r.link) reply.links.push(r.link); paintSoon(); showPanel(); },
@@ -161,7 +248,8 @@ async function send() {
         // Nada aconteceu: devolve a mensagem ao campo para tentar de novo.
         c.api.length = apiStart;
         c.view.length = viewStart;
-        if (!$('input').value) { $('input').value = text; setImage(pic); grow(); }
+        if (!$('input').value) { $('input').value = text; grow(); }
+        if (!image) setImage(pic);
         toast(message);
       } else { reply.text = message; reply.error = true; }
     }
@@ -173,9 +261,7 @@ async function send() {
     else { state.chats = state.chats.filter((x) => x !== c); chat = null; }
     if (c.view.length > viewStart) paint(); else showChat();
     showPanel();
-    if (spoken && state.settings.handsFree && !ctrl.signal.aborted && !reply.error && c.view.length) {
-      if (speaker.speaking) relisten = true; else listener.start();
-    }
+    if (live && spoken && !state.settings.continuous) stopLive(); else hear();
     refresh();
   }
 }
@@ -299,21 +385,86 @@ function fillVoices() {
 function openSettings() {
   form.model.innerHTML = MODELS.map((m) => `<option value="${m.id}">${esc(m.label)}</option>`).join('');
   fillVoices();
-  for (const el of form.elements) if (el.name && el.name !== 'voice') {
+  for (const el of form.elements) if (el.name && !['voice', 'voiceId'].includes(el.name)) {
     if (el.type === 'checkbox') el.checked = state.settings[el.name]; else el.value = state.settings[el.name];
   }
   if (!form.model.value) form.model.value = MODELS[0].id;
+  form.accessCode.type = 'password';
+  cloud = { ok: state.settings.cloudVoice, url: state.settings.serverUrl, code: state.settings.accessCode };
+  fillCloudVoices(knownVoices);
+  $('server-result').textContent = state.settings.apiKey ? 'Há uma chave da API guardada neste aparelho por uma versão antiga. Ela será apagada quando o servidor responder.' : '';
   $('settings').showModal();
+  if (hasServer()) connect();
 }
-form.onsubmit = (e) => {
+// ---------- servidor ----------
+let knownVoices = [];
+let cloud = { ok: false, url: '', code: '' };
+function fillCloudVoices(list) {
+  const { voiceId } = state.settings;
+  const had = form.voiceId.value || voiceId;
+  form.voiceId.innerHTML = list.length
+    ? list.map((v) => `<option value="${esc(v.id)}">${esc(v.name)}${v.br ? ' (brasileira)' : v.pt ? ' (português)' : ''}</option>`).join('')
+    : `<option value="${esc(voiceId)}">${voiceId ? 'Voz já escolhida' : 'Conecte o servidor para ver as vozes'}</option>`;
+  if (list.some((v) => v.id === had)) form.voiceId.value = had;
+}
+/** Testa o servidor com o que está no formulário. Devolve false se os dados não servirem. */
+async function connect() {
+  const out = $('server-result');
+  let draft;
+  try {
+    const accessCode = form.accessCode.value.trim();
+    if (accessCode.length < 16) throw new Error('O código de acesso precisa ter pelo menos 16 caracteres.');
+    draft = { serverUrl: normalizeUrl(form.serverUrl.value), accessCode };
+    form.serverUrl.value = draft.serverUrl;
+  } catch (e) { out.textContent = e.message; return; }
+  out.textContent = 'Conectando';
+  try {
+    const st = await status(draft);
+    const lines = [st.ia ? 'Inteligência conectada.' : 'Falta cadastrar ANTHROPIC_API_KEY no servidor.'];
+    let ok = false;
+    if (!st.voz) lines.push('Falta cadastrar ELEVENLABS_API_KEY no servidor.');
+    else try {
+      knownVoices = await cloudVoices(draft);
+      fillCloudVoices(knownVoices);
+      ok = knownVoices.length > 0;
+      lines.push(!ok ? 'Sua conta da ElevenLabs não tem vozes. Adicione uma por lá.'
+        : knownVoices.some((v) => v.br) ? 'Voz da ElevenLabs conectada.' : 'Voz da ElevenLabs conectada, mas nenhuma é brasileira. Adicione uma pela biblioteca de vozes.');
+    } catch (e) { lines.push(e.message); }
+    cloud = { ok, ia: st.ia, problem: ok && st.ia ? '' : lines.join(' '), url: draft.serverUrl, code: draft.accessCode };
+    out.textContent = `${lines.join(' ')} Toque em Salvar.`;
+  } catch (e) { out.textContent = e.message; cloud = { ok: false, problem: e.message, url: draft.serverUrl, code: draft.accessCode }; }
+}
+$('btn-connect').onclick = connect;
+$('btn-code').onclick = async () => {
+  if (form.accessCode.value && !confirm('Trocar o código atual? Você terá de atualizar o CODIGO_ACESSO no servidor.')) return;
+  form.accessCode.value = newCode();
+  form.accessCode.type = 'text';
+  let copied = true;
+  try { await navigator.clipboard.writeText(form.accessCode.value); } catch { copied = false; }
+  $('server-result').textContent = `${copied ? 'Código copiado.' : 'Copie o código acima.'} Cole-o no servidor como CODIGO_ACESSO e toque em Salvar aqui.`;
+};
+form.onsubmit = async (e) => {
   e.preventDefault();
+  if (form.serverUrl.value.trim()) try { form.serverUrl.value = normalizeUrl(form.serverUrl.value); } catch (err) { $('server-result').textContent = err.message; form.serverUrl.focus(); return; }
+  const url = form.serverUrl.value, code = form.accessCode.value.trim();
+  if (url && code && (cloud.url !== url || cloud.code !== code)) await connect();
+  if (!$('settings').open) return; // cancelado durante o teste
   for (const el of form.elements) if (el.name) state.settings[el.name] = el.type === 'checkbox' ? el.checked : el.type === 'range' ? Number(el.value) : el.value.trim();
+  // A voz da nuvem só vale para o servidor que respondeu ao teste.
+  state.settings.cloudVoice = cloud.ok && cloud.url === state.settings.serverUrl && cloud.code === state.settings.accessCode;
+  if (cloud.ia) state.settings.apiKey = '';
+  if (url && code && cloud.problem) toast(cloud.problem);
+  if (live) stopLive();
   guard(save('settings'));
   $('settings').close();
   showHero();
 };
 $('btn-cancel').onclick = () => $('settings').close();
-$('btn-test-voice').onclick = () => { speaker.stop(); speaker.say('Às suas ordens. Todos os sistemas estão funcionando.', { voice: form.voice.value, rate: form.rate.value }); };
+$('btn-test-voice').onclick = () => {
+  const draft = { serverUrl: cloud.url, accessCode: cloud.code };
+  speaker.stop();
+  speaker.say('Às suas ordens. Todos os sistemas estão funcionando.', { ...draft, cloudVoice: cloud.ok, voiceId: form.voiceId.value, voice: form.voice.value, rate: form.rate.value });
+};
 $('btn-export').onclick = async () => {
   const name = `jarvis-backup-${new Date().toLocaleDateString('sv')}.json`;
   const file = new File([exportData()], name, { type: 'application/json' });
@@ -343,16 +494,11 @@ $('import-file').onchange = async (e) => {
 // ---------- controles ----------
 function grow() { const i = $('input'); i.style.height = 'auto'; i.style.height = `${Math.min(i.scrollHeight, 180)}px`; }
 function syncSpeak() { $('btn-voice').setAttribute('aria-pressed', state.settings.speak); }
-$('form').onsubmit = (e) => { e.preventDefault(); if (running) running.abort(); else send(); };
+$('form').onsubmit = (e) => { e.preventDefault(); if (running) { running.abort(); speaker.stop(); } else send(); };
 $('input').oninput = grow;
 $('input').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } };
-$('btn-mic').onclick = () => {
-  if (!canListen) { toast('Este navegador não reconhece fala. Use o microfone do teclado do iPad.'); $('input').focus(); return; }
-  relisten = false;
-  if (listener.active) listener.finish();
-  else if (!running) { speaker.stop(); listener.start(); }
-  refresh();
-};
+$('btn-mic').onclick = $('btn-live').onclick = toggleLive;
+$('core').onclick = () => { if (speaker.speaking) { running?.abort(); speaker.stop(); } else if (!running) toggleLive(); };
 $('btn-voice').onclick = () => { state.settings.speak = !state.settings.speak; if (!state.settings.speak) speaker.stop(); guard(save('settings')); syncSpeak(); };
 $('btn-new').onclick = () => { openChat(null); };
 $('btn-settings').onclick = openSettings;
@@ -376,7 +522,7 @@ globalThis.speechSynthesis?.addEventListener?.('voiceschanged', () => { if ($('s
 // ---------- início ----------
 try { await load(); } catch (e) { console.error(e); toast('Não consegui abrir os dados salvos. O modo privado do Safari pode impedir isso.'); }
 navigator.storage?.persist?.().catch(() => {});
-syncSpeak(); showChat(); showPanel(); tick(); refresh();
+audioMode(false); syncSpeak(); showChat(); showPanel(); tick(); refresh();
 setInterval(tick, 500);
-reactor($('reactor'), mode);
+reactor($('reactor'), mode, () => (speaker.speaking ? speaker.level : mic.level));
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(console.error);

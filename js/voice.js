@@ -1,5 +1,6 @@
 // Fala (síntese) e escuta (reconhecimento) usando os recursos do próprio navegador.
 import { plain } from './markdown.js';
+import { hasCloudVoice, synthesize } from './server.js';
 import { state } from './store.js';
 
 const synth = globalThis.speechSynthesis;
@@ -20,9 +21,21 @@ export function sentences(buf) {
   return [out, buf.slice(from)];
 }
 
+const LETTER = /[\p{L}\p{N}]/u;
 export class Speaker {
-  constructor(onChange) { this.onChange = onChange; this.queue = new Set(); this.buf = ''; }
-  get speaking() { return this.queue.size > 0; }
+  /** onChange: começou ou parou de falar. onError: a voz da ElevenLabs falhou e a do aparelho assumiu. */
+  constructor({ onChange, onError }) { Object.assign(this, { onChange, onError }); this.items = []; this.buf = ''; this.ctrl = new AbortController(); }
+  get speaking() { return this.items.length > 0; }
+  /** Volume da fala, de 0 a 1, para a animação. */
+  get level() {
+    if (!this.items.length) return 0;
+    if (this.utterance) return 0.35 + 0.3 * Math.abs(Math.sin(performance.now() / 130)) * Math.abs(Math.sin(performance.now() / 410));
+    if (!this.source) return 0;
+    this.meter.getFloatTimeDomainData(this.samples);
+    let sum = 0;
+    for (const x of this.samples) sum += x * x;
+    return Math.min(1, Math.sqrt(sum / this.samples.length) * 4.5);
+  }
   /** O iPad só libera a fala depois de um toque; chame dentro de um. */
   unlock() {
     if (this.unlocked || !synth) return;
@@ -37,21 +50,89 @@ export class Speaker {
     this.buf = rest;
     ready.forEach((s) => this.say(s));
   }
-  flush() { const s = plain(this.buf); this.buf = ''; if (/[\p{L}\p{N}]/u.test(s)) this.say(s); }
+  flush() { const s = plain(this.buf); this.buf = ''; if (LETTER.test(s)) this.say(s); }
   say(text, opts = state.settings) {
+    const cloud = hasCloudVoice(opts) && opts.voiceId;
+    if (!cloud && !synth) return;
+    // Divide frases enormes; junta frases curtas que ainda não foram pedidas, para soar contínuo.
+    for (const part of text.match(/.{1,600}(?:\s|$)|.{1,600}/gs) ?? []) {
+      const last = this.items.at(-1);
+      if (cloud && last?.cloud && !last.audio && last.text.length + part.length < 280) last.text += ` ${part}`;
+      else this.items.push({ text: part, opts, cloud, previous: last?.text });
+    }
+    if (!this.active) this.next(); else this.prefetch();
+    this.onChange();
+  }
+  /** Baixa a frase atual e a seguinte: a próxima já está pronta quando esta termina. */
+  prefetch() {
+    const ctx = audioContext();
+    for (const it of this.items.slice(0, 2)) if (it.cloud && !it.audio) {
+      it.audio = synthesize(it.text, { voice: it.opts.voiceId, speed: it.opts.rate, previous: it.previous, settings: it.opts, signal: this.ctrl.signal }).then((b) => ctx.decodeAudioData(b));
+      it.audio.catch(() => {});
+    }
+  }
+  async next() {
+    const it = this.items[0];
+    this.active = it;
+    if (!it) return this.onChange();
+    this.prefetch();
+    let ok = false;
+    if (it.cloud) try {
+      const audio = await it.audio;
+      if (this.active !== it) return;
+      await this.play(audio, it);
+      ok = true;
+    } catch (e) {
+      if (this.active !== it) return;
+      console.error(e);
+      this.onError(e);
+      for (const x of this.items) if (!x.audio) x.cloud = false; // não insiste no resto desta resposta
+    }
+    if (!ok && this.active === it) await this.device(it);
+    if (this.active !== it) return;
+    this.items.shift();
+    this.next();
+  }
+  async play(audio, it) {
+    const ctx = audioContext();
+    if (ctx.state !== 'running') await Promise.race([ctx.resume(), new Promise((r) => setTimeout(r, 1000))]);
+    if (this.active !== it) return;
+    if (ctx.state !== 'running') throw new Error('Toque na tela para liberar o som.');
+    if (!this.meter) { this.meter = ctx.createAnalyser(); this.meter.fftSize = 1024; this.samples = new Float32Array(1024); this.meter.connect(ctx.destination); }
+    const src = (this.source = ctx.createBufferSource());
+    src.buffer = audio;
+    src.connect(this.meter);
+    await new Promise((done) => {
+      this.finish = done;
+      src.onended = done;
+      setTimeout(done, audio.duration * 1000 + 2500); // se o iPad interromper o áudio, a conversa não trava
+      src.start();
+    });
+    if (this.source === src) this.source = null;
+  }
+  device({ text, opts }) {
     if (!synth) return;
-    const u = new SpeechSynthesisUtterance(text);
-    const list = voices();
-    const v = list.find((x) => x.voiceURI === opts.voice) ?? list[0];
+    const u = (this.utterance = new SpeechSynthesisUtterance(text));
+    const list = voices(), v = list.find((x) => x.voiceURI === opts.voice) ?? list[0];
     if (v) u.voice = v;
     u.lang = v?.lang ?? 'pt-BR';
     u.rate = Number(opts.rate) || 1;
-    u.onend = u.onerror = () => { if (this.queue.delete(u)) this.onChange(); };
-    this.queue.add(u); // a referência também evita que o Safari descarte a fala no meio
-    synth.speak(u);
+    return new Promise((done) => {
+      this.finish = done;
+      u.onend = u.onerror = done;
+      setTimeout(done, 5000 + text.length * 160);
+      synth.speak(u);
+    }).finally(() => { if (this.utterance === u) this.utterance = null; });
+  }
+  stop() {
+    this.buf = ''; this.items = []; this.active = null;
+    this.ctrl.abort(); this.ctrl = new AbortController();
+    try { this.source?.stop(); } catch { /* já tinha terminado */ }
+    this.source = null;
+    synth?.cancel();
+    this.finish?.();
     this.onChange();
   }
-  stop() { this.buf = ''; this.queue.clear(); synth?.cancel(); this.onChange(); }
 }
 
 const SR = globalThis.SpeechRecognition ?? globalThis.webkitSpeechRecognition;
@@ -76,11 +157,15 @@ export class Listener {
 }
 
 let audio;
+/** Um único contexto de áudio para falar, ouvir e tocar avisos: o Safari limita a quantidade. */
+export const audioContext = () => (audio ??= new (globalThis.AudioContext ?? globalThis.webkitAudioContext)());
 export function unlockAudio() {
-  const AC = globalThis.AudioContext ?? globalThis.webkitAudioContext;
-  if (!AC) return;
-  audio ??= new AC();
-  if (audio.state !== 'running') audio.resume().catch(() => {});
+  const ctx = audioContext();
+  if (ctx.state !== 'running') ctx.resume().catch(() => {});
+}
+/** Diz ao iPad como usar o som: com o microfone aberto ou só tocando. */
+export function audioMode(mic) {
+  try { if (navigator.audioSession) navigator.audioSession.type = mic ? 'play-and-record' : 'playback'; } catch { /* Safari antigo */ }
 }
 export function chime() {
   if (!audio) return;

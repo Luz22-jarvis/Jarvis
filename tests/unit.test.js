@@ -44,14 +44,16 @@ test('comandos locais', async () => {
 });
 
 test('backup não leva a chave e volta igual', async () => {
-  state.settings = { ...DEFAULT_SETTINGS, apiKey: 'segredo-xyz', userName: 'Ana' };
+  state.settings = { ...DEFAULT_SETTINGS, accessCode: 'segredo-xyz', serverUrl: 'https://a.workers.dev', userName: 'Ana' };
   const json = exportData();
   assert.ok(!json.includes('segredo-xyz'));
+  assert.ok(!json.includes('workers.dev'));
   const tasks = state.tasks;
   state.tasks = [];
-  await importData(parseBackup(json));
+  await importData(parseBackup(json.replace('"settings": {', '"settings": {"serverUrl":"https://mal.workers.dev",')));
   assert.deepEqual(state.tasks, tasks);
-  assert.equal(state.settings.apiKey, 'segredo-xyz');
+  assert.equal(state.settings.accessCode, 'segredo-xyz');
+  assert.equal(state.settings.serverUrl, 'https://a.workers.dev');
   assert.throws(() => parseBackup('{}'));
   assert.throws(() => parseBackup('x'));
 });
